@@ -25,9 +25,49 @@ cd "C:\Users\owner\Desktop\ai mosaic"
 
 ### 1.2 다른 PC 에 설치하기
 
+**방법 1 — GitHub 에서 받아 설치 (권장)**
+
+프로그램은 GitHub 저장소 https://github.com/bandit1397/ai-mosaic 에 올라가 있습니다.
+
+**① 필요한 프로그램 설치 (최초 1회)**
+
+- Python 3.12 — https://www.python.org (설치 화면에서 "py launcher" 포함)
+- Git — https://git-scm.com (Git 이 없으면 저장소 페이지의 **Code → Download ZIP** 으로 받아 압축을 풀어도 됩니다)
+
+**② PowerShell 에서 원하는 위치로 이동한 뒤 받기**
+
+```powershell
+cd D:\
+git clone https://github.com/bandit1397/ai-mosaic
+cd ai-mosaic
+```
+
+**③ 설치 스크립트 실행 (인터넷 필요)**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
+```
+
+- 가상환경(.venv)을 만들고 필요한 패키지를 설치합니다.
+- **무료 AI 모델 3개(얼굴 감지·얼굴 특징·사람 감지)를 자동으로 내려받고** 파일이 올바른지(SHA-256) 확인합니다. 모델은 용량 때문에 GitHub 에 포함되어 있지 않으며 이 단계에서 받습니다.
+- GPU 가속(onnxruntime-directml, 무료) 설치 여부를 묻습니다. 그래픽카드가 있으면 **Y** 를 권장합니다.
+
+**④ 실행**
+
+```powershell
+.\scripts\run.ps1
+```
+
+**⑤ (선택) 설치 확인** — `.\scripts\test.ps1` 을 실행해 자동 테스트가 모두 통과(passed)하면 정상입니다.
+
+**⑥ (선택) 파이썬 없는 PC 용 실행 파일 만들기** — `powershell -ExecutionPolicy Bypass -File .\scripts\build_exe.ps1` → `dist\AIMosaicStudio\` 폴더가 만들어집니다.
+
+설치가 끝난 뒤에는 **인터넷 없이** 사용할 수 있습니다.
+새 버전을 받으려면 `ai-mosaic` 폴더에서 `git pull` 을 실행합니다.
+
+**방법 2 — 실행 파일 폴더 복사**
+
 - **파이썬이 없는 PC:** `dist\AIMosaicStudio` 폴더를 **통째로** 복사하고 `AIMosaicStudio.exe` 를 실행합니다. (Windows 10/11)
-- **파이썬으로 설치:** Python 3.12 를 설치한 뒤 프로그램 폴더에서
-  `powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1` 실행 (최초 1회만 인터넷 필요)
 - **설치 확인:** `AIMosaicStudio.exe --selftest 영상.mp4` → `%APPDATA%\AIMosaicStudio\selftest.log` 에 `OK` 가 나오면 정상
 
 ---
