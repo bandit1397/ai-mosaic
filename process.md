@@ -296,6 +296,7 @@ GitHub 에 올릴 때: `.gitignore` 가 `.venv`, `dist`, `build`, 모델(onnx), 
 | `main` | v0.1.0 — 처음 완성본. **사용자 지시로 이후 작업은 main 을 건드리지 않고 새 브랜치에서** |
 | `fix/stale-mosaic` | v0.2.0 — 얼굴이 사라진 뒤 남는 모자이크 제거. main 에 합칠지(PR/merge)는 사용자에게 물어볼 것 |
 | 테스트 | `.\scripts\test.ps1` 27개 전부 통과 |
+| 태그·릴리스 | `v0.1.0`(main f1ecee2, 소스만), `v0.2.0`(ce6adbc, **Latest**, exe zip 첨부 `AIMosaicStudio-v0.2.0-win64.zip` 271MB) — https://github.com/bandit1397/ai-mosaic/releases |
 | 실행 파일 | `dist\AIMosaicStudio\AIMosaicStudio.exe` (v0.2.0, selftest OK). `dist` 는 git 에 안 올라감 → 다른 PC 는 `build_exe.ps1` 로 다시 만들거나 폴더 복사 |
 | 실제 검증 영상 | `C:\Users\owner\Desktop\Video_Mosaic_Project\input\input.mp4` (1280×720, 50fps, 1723프레임, 15명) — v0.1 결과 `03_Mosaic\input_mosaic_001.mp4` 에서 문제 발견 |
 
@@ -311,6 +312,7 @@ GitHub 에 올릴 때: `.gitignore` 가 `.venv`, `dist`, `build`, 모델(onnx), 
 8. **exe 재빌드**: exe 가 꺼져 있는지 확인 → `powershell -ExecutionPolicy Bypass -File .\scripts\build_exe.ps1` (약 3~4분) → `dist\AIMosaicStudio\AIMosaicStudio.exe --selftest tests\data\gui_test.mp4` → `%APPDATA%\AIMosaicStudio\selftest.log` 마지막 줄 `OK`.
 9. **문서**: `process.md`(이 파일, 새 장 추가 + 12장 갱신), `manual.md` → `py -3.14 scripts\md2pdf.py manual.md`, `README.md`, 설계 문서 결과 장.
 10. **커밋·푸시는 사용자가 요청할 때만.** 커밋 메시지는 한국어.
+11. **릴리스(사용자 요청 시):** `git tag -a v0.X.0 <커밋> -m ...` → `git push origin v0.X.0` → exe 폴더를 zip (`shutil.make_archive(<이름>, "zip", "dist", "AIMosaicStudio")`) → `gh release create v0.X.0 --title ... --notes-file <노트.md> --latest <zip>`. 버전마다 태그·릴리스를 따로 만들어 이전 버전도 받을 수 있게 둔다. 이전 버전 exe 는 다시 빌드하지 않고 소스만.
 
 ### 12.3 코드에서 자주 손대는 곳 (v0.2 기준)
 
