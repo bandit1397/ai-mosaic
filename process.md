@@ -1,7 +1,7 @@
 # AI Video Mosaic Studio — 개발 과정 기록 (process.md)
 
 > 목적: 다음 작업(기능 추가·수정·재설치·다른 PC 이전) 때 **이미 겪은 시행착오를 반복하지 않도록** 개발 과정, 결정 사항, 함정과 해결책을 기록한다.
-> 기록일: 2026-11-28 · 작업 위치: `C:\Users\owner\Desktop\ai mosaic` · GitHub(`bandit1397/ai-mosaic`)에는 아직 올리지 않음
+> 기록일: 2026-11-28 · 작업 위치: `C:\Users\owner\Desktop\ai mosaic` · GitHub: https://github.com/bandit1397/ai-mosaic (main, 2026-11-28 첫 업로드)
 
 ---
 
