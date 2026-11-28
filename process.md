@@ -1,7 +1,8 @@
 # AI Video Mosaic Studio — 개발 과정 기록 (process.md)
 
 > 목적: 다음 작업(기능 추가·수정·재설치·다른 PC 이전) 때 **이미 겪은 시행착오를 반복하지 않도록** 개발 과정, 결정 사항, 함정과 해결책을 기록한다.
-> 기록일: 2026-11-28 · 작업 위치: `C:\Users\owner\Desktop\ai mosaic` · GitHub: https://github.com/bandit1397/ai-mosaic (main, 2026-11-28 첫 업로드)
+> 기록일: 2026-11-28 · 작업 위치: `C:\Users\owner\Desktop\ai mosaic` · GitHub: https://github.com/bandit1397/ai-mosaic (main = v0.1.0, 브랜치 `fix/stale-mosaic` = v0.2.0)
+> **다음 업그레이드를 시작할 때는 12장부터 읽는다.**
 
 ---
 
@@ -14,7 +15,7 @@
 | 3 | 설계 재검토 → 실제 구현 → 합성 영상으로 검증 → 버그 수정 반복 | `app/`, `tests/`, `scripts/` |
 | 4 | 실행 파일(exe) 빌드 및 자가 시험 | `dist/AIMosaicStudio/` |
 | 5 | 문서화 | `README.md`, `reserch.md` 18장, `process.md`, `manual.md(.pdf)` |
-| 6 | **v0.2** (브랜치 `fix/stale-mosaic`): 얼굴이 사라진 뒤 남는 모자이크 제거 — 실제 영상 분석 → 설계 → 구현 | `reserch_v0.2.md`, 11장 |
+| 6 | **v0.2** (브랜치 `fix/stale-mosaic`): 얼굴이 사라진 뒤 남는 모자이크 제거 — 실제 영상 분석 → 설계 → 구현 → exe 재빌드 → 문서 | `reserch_v0.2.md(.pdf)`, 11장 |
 
 ---
 
@@ -223,7 +224,7 @@ GitHub 에 올릴 때: `.gitignore` 가 `.venv`, `dist`, `build`, 모델(onnx), 
 3. 감지와 디코딩을 다른 스레드로 병렬화.
 4. 인물별 개별 모자이크 스타일.
 5. 긴 영상용 SQLite 저장, 타임라인 썸네일 미니맵.
-6. GitHub 저장소 업로드 (사용자 요청 시에만).
+6. ~~GitHub 저장소 업로드~~ (2026-11-28 완료: main=v0.1, `fix/stale-mosaic`=v0.2). v0.2 를 main 에 합칠지는 사용자 결정.
 
 ---
 
@@ -233,7 +234,7 @@ GitHub 에 올릴 때: `.gitignore` 가 `.venv`, `dist`, `build`, 모델(onnx), 
 - 사용자가 명시하기 전에는 GitHub 에 커밋/푸시하지 않는다.
 - 설계 문서는 `reserch.md`(철자 그대로), 개발 기록은 이 파일, 사용법은 `manual.md`.
 - 수정 후에는 `.\scripts\test.ps1` 전부 통과를 확인하고, exe 를 다시 만들면 `--selftest` 로 확인.
-- md → pdf 변환: Python `markdown` 으로 HTML 생성(맑은 고딕 CSS) → Edge `--headless --print-to-pdf`.
+- md → pdf 변환: `py -3.14 scripts\md2pdf.py manual.md` (Python `markdown` 으로 HTML 생성(맑은 고딕 CSS) → Edge `--headless --print-to-pdf`). `markdown` 패키지는 **Python 3.14 사용자 site 에만** 있고 `.venv`·3.12 에는 없음. 결과 확인은 `py -3.14` 의 `pymupdf` 로 페이지를 PNG 로 렌더해 본다.
 
 ---
 
@@ -277,5 +278,56 @@ GitHub 에 올릴 때: `.gitignore` 가 `.venv`, `dist`, `build`, 모델(onnx), 
 | heredoc 안에 `'''` 가 있으면 bash 가 따옴표 오류 | 긴 패치는 Write 로 파일을 만든 뒤 실행 |
 | v0.1 과 비교 실행 | `git worktree add --detach <scratchpad>\v01 main` + models·tests 복사 → 같은 시나리오 실행 |
 
-### 11.4 문서
-- `manual.md` 는 이전 작업(GitHub 설치 방법)의 **커밋 안 된 변경**이 있어 이번 브랜치에서 건드리지 않음. v0.2 사용법(보라색, 추정지우기, 새 설정)은 그 변경 정리 후 추가할 것.
+### 11.4 빌드·문서
+- 버전 `app/__init__.py` → `0.2.0` (창 제목·프로그램 정보에 표시). exe 재빌드 후 `--selftest tests\data\gui_test.mp4` → `OK 15.1s`.
+- **exe 가 실행 중이면 빌드가 `dist` 를 지우지 못해 실패** → 빌드 전에 `tasklist | findstr AIMosaic` 로 확인하고 사용자에게 닫아 달라고 한다(저장 안 한 작업이 있을 수 있어 강제 종료하지 않음).
+- `manual.md(.pdf)`: GitHub 설치 방법(이전 세션의 미커밋 변경)을 먼저 따로 커밋한 뒤 v0.2 사용법 추가 — 보라색, 연보라 인물, 🧽 추정지우기, 설정 4항목, FAQ.
+- `reserch_v0.2.pdf` 생성, `README.md` 에 v0.2 기능·단축키 반영.
+
+---
+
+## 12. 다음 업그레이드 시작 안내 (여기부터 읽기)
+
+### 12.1 현재 상태 (2026-11-28)
+
+| 항목 | 내용 |
+|---|---|
+| GitHub | https://github.com/bandit1397/ai-mosaic |
+| `main` | v0.1.0 — 처음 완성본. **사용자 지시로 이후 작업은 main 을 건드리지 않고 새 브랜치에서** |
+| `fix/stale-mosaic` | v0.2.0 — 얼굴이 사라진 뒤 남는 모자이크 제거. main 에 합칠지(PR/merge)는 사용자에게 물어볼 것 |
+| 테스트 | `.\scripts\test.ps1` 27개 전부 통과 |
+| 실행 파일 | `dist\AIMosaicStudio\AIMosaicStudio.exe` (v0.2.0, selftest OK). `dist` 는 git 에 안 올라감 → 다른 PC 는 `build_exe.ps1` 로 다시 만들거나 폴더 복사 |
+| 실제 검증 영상 | `C:\Users\owner\Desktop\Video_Mosaic_Project\input\input.mp4` (1280×720, 50fps, 1723프레임, 15명) — v0.1 결과 `03_Mosaic\input_mosaic_001.mp4` 에서 문제 발견 |
+
+### 12.2 새 버전 작업 절차 (v0.2 에서 쓴 방식 그대로)
+
+1. **브랜치 만들기**: 최신 작업 브랜치에서 분기 (`git switch fix/stale-mosaic` → `git switch -c feat/<이름>`). main 은 그대로.
+2. **문제 분석**: 사용자가 준 실제 영상(또는 모자이크 결과)을 프레임 캡처로 보고, 프로젝트 `project.json` 의 박스 출처(`src`: det/trk/flow/ext/body/interp/pad/manual)별 통계를 낸다. 출처 통계가 원인 찾기에 가장 빨랐다.
+3. **설계 문서 먼저**: `reserch_v0.X.md` (문제·분석 수치·원인·설계·테스트 계획·위험·구현 순서). 사용자가 "구현해 주세요" 하기 전에는 구현하지 않는다.
+4. **재현 테스트 먼저**: `tests/synth.py` 에 시나리오 추가 → **이전 버전에서 실패하는지 먼저 확인** (`git worktree add --detach <scratchpad>\old <이전 브랜치>` + `models`, `tests\data` 복사). 재현이 안 되면 시나리오를 더 현실적으로 (11.3 함정 참고).
+5. **구현** → `.\scripts\test.ps1` 전부 통과.
+6. **실제 영상 비교**: 새 project.json 과 이전 project.json 을 `scripts\check_output.py --compare` 로 비교, "새 노출 의심" 은 전부 눈으로 확인. 감지 캐시(`04_Project\cache\det_*.pkl`)는 감지 설정이 같으면 재사용되어 재분석이 빠르다(1723프레임 96초).
+7. **버전 올리기**: `app/__init__.py` `__version__`, `manual.md` 2행.
+8. **exe 재빌드**: exe 가 꺼져 있는지 확인 → `powershell -ExecutionPolicy Bypass -File .\scripts\build_exe.ps1` (약 3~4분) → `dist\AIMosaicStudio\AIMosaicStudio.exe --selftest tests\data\gui_test.mp4` → `%APPDATA%\AIMosaicStudio\selftest.log` 마지막 줄 `OK`.
+9. **문서**: `process.md`(이 파일, 새 장 추가 + 12장 갱신), `manual.md` → `py -3.14 scripts\md2pdf.py manual.md`, `README.md`, 설계 문서 결과 장.
+10. **커밋·푸시는 사용자가 요청할 때만.** 커밋 메시지는 한국어.
+
+### 12.3 코드에서 자주 손대는 곳 (v0.2 기준)
+
+| 하고 싶은 것 | 위치 |
+|---|---|
+| 분석 단계 추가·수정 | `app/core/analysis.py` `analyze()` — Pass 1 감지 → 2 ByteTrack → 3 플로우 확장/외삽(`extend_tracklets`) → 4 연결(`stitch`) → 5 군집 → 6 전신·보간·여유(`finalize_person`) → 7 정리(`prune_stale`) |
+| 분석 설정 추가 | `project.AnalysisSettings` 필드 + `ui/dialogs.SettingsDialog` 입력칸 2곳(생성·적용). **감지 캐시 키에 들어가는 설정인지** 확인 (감지 결과를 바꾸는 설정만 키에 넣어야 캐시 재사용됨) |
+| 타임라인 상태 색 추가 | `project.py` 상태값 + `STATE_RANK/RANK_STATE`, `mask.status_arrays`, `ui/timeline.COLORS`, `main_window` 범례·검토 이동 조건 |
+| 버튼(기능) 추가 | 6장 "새 버튼 추가 절차" (actions.py → 도구 모음 → 핸들러 → update_actions), `test_every_action_has_button_and_shortcut` 이 자동 검사 |
+| 인물 데이터 필드 추가 | `project.Person` + `to_dict`/`load` (기본값으로 이전 파일 호환) |
+| 보고서 항목 | `core/export.py` 보고서 사전 |
+
+### 12.4 다음 과제 우선순위 (사용자 확인 전 제안)
+
+1. **낮은 점수 얼굴 누락** (9장 0번): ByteTrack 새 트랙 시작 임계 0.7 → 0.45~0.7 이 같은 자리에 N 프레임 이어지면 트랙 생성. v0.2 의 `check_output --compare` 14건이 이 유형. **노출 0 관점에서 가장 중요.**
+2. 픽셀 모자이크 강도 기본값 재검토 (YuNet 이 강도 70 모자이크를 다시 얼굴로 감지) — 복원 위험 평가 후 기본값 상향 또는 단색 권장.
+3. 정지 얼굴(포스터·광고판) 자동 분류.
+4. 9장 1~5번 (속도: YuNet GPU, 병렬화 등).
+
+참고: `🔎 누락 검사`(F6)는 모자이크 적용 화면에서 감지하지만 **모자이크 영역 안(겹침 50% 초과) 감지는 무시**하므로 픽셀 모자이크 오인 문제는 없다. 다만 결과 화면 기준이라 버전 간 비교는 못 함 → 비교는 `check_output.py`.
