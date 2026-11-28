@@ -1,0 +1,215 @@
+# AI Video Mosaic Studio — 개발 과정 기록 (process.md)
+
+> 목적: 다음 작업(기능 추가·수정·재설치·다른 PC 이전) 때 **이미 겪은 시행착오를 반복하지 않도록** 개발 과정, 결정 사항, 함정과 해결책을 기록한다.
+> 기록일: 2026-11-28 · 작업 위치: `C:\Users\owner\Desktop\ai mosaic` · GitHub(`bandit1397/ai-mosaic`)에는 아직 올리지 않음
+
+---
+
+## 1. 진행 순서 요약
+
+| 단계 | 한 일 | 결과물 |
+|---|---|---|
+| 1 | 요구사항 정리 → 무료 구성으로 상세 설계 | `reserch.md`, `reserch.pdf` |
+| 2 | 편집 도구·단축키를 모두 버튼으로도 실행하도록 설계 보완 | `reserch.md` 6.3~6.5절 |
+| 3 | 설계 재검토 → 실제 구현 → 합성 영상으로 검증 → 버그 수정 반복 | `app/`, `tests/`, `scripts/` |
+| 4 | 실행 파일(exe) 빌드 및 자가 시험 | `dist/AIMosaicStudio/` |
+| 5 | 문서화 | `README.md`, `reserch.md` 18장, `process.md`, `manual.md(.pdf)` |
+
+---
+
+## 2. 개발 환경 (이 PC 기준)
+
+| 항목 | 값 | 비고 |
+|---|---|---|
+| OS | Windows 10 Pro 19045 | |
+| CPU / GPU | i5-7400 (4스레드) / GTX 1050 | CPU 가 느림 → 분석 속도의 주 병목 |
+| Python | 3.11·3.12·3.13·3.14 설치됨, **3.12 가상환경 사용** | 3.14 는 일부 패키지 휠이 늦게 나옴 |
+| 가상환경 | `.venv` (`py -3.12 -m venv .venv`) | |
+| 주요 패키지 | PySide6 6.12, av 19.0.2(FFmpeg 9 내장), opencv-contrib-python 5.1, numpy, scipy, onnxruntime-directml 1.24, pytest, pytest-qt, pyinstaller | |
+| FFmpeg 실행 파일 | `C:\ffmpeg-master-latest-win64-gpl\bin\ffmpeg.exe` | "빠른 자르기"에만 사용 (나머지는 PyAV 내장 FFmpeg) |
+| 모델 | `models\` 의 ONNX 3개 (OpenCV Zoo) | `scripts\download_models.py` 가 SHA-256 검증 |
+
+모델 SHA-256 (다시 받을 때 확인용):
+- `face_detection_yunet_2023mar.onnx` 8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4
+- `face_recognition_sface_2021dec.onnx` 0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79
+- `object_detection_yolox_2022nov.onnx` c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063
+
+다운로드 주소: `https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/<폴더>/<파일>` (Git LFS 파일이라 `raw.githubusercontent` 가 아니라 `media.githubusercontent` 를 써야 실제 파일이 받아진다)
+
+---
+
+## 3. 핵심 결정 사항과 이유
+
+| 결정 | 이유 |
+|---|---|
+| **무료·배포 제약 적은 모델만 기본 사용**: YuNet(MIT), SFace(Apache-2.0), YOLOX(Apache-2.0) | Ultralytics YOLO·BoxMOT 는 AGPL(배포 시 소스 공개), InsightFace 가중치는 비상업 전용 |
+| **onnxruntime 대신 OpenCV DNN 기본** | OpenCV 하나로 세 모델 모두 실행 가능 → 설치 단순. onnxruntime-directml 은 GPU 가속용 선택 |
+| YOLOX 는 onnxruntime-directml 이 있으면 GPU 로 실행 | CPU 235ms → DirectML 31ms (GTX 1050) |
+| YuNet 은 OpenCV 로 실행 | ONNX 파일 입력 크기가 640×640 고정이라 onnxruntime 에선 별도 후처리 필요(미구현) |
+| ByteTrack 은 **직접 구현** (scipy 헝가리안) | 외부 추적 라이브러리(AGPL 등) 의존 제거 |
+| **멀티 패스 분석** (감지 → 추적 → 양끝 확장 → 연결 → 클러스터링 → 보간) | 저장된 영상이므로 앞뒤 프레임을 모두 활용 가능 → 부분 등장·가림 해결의 핵심 |
+| **자동 레이어 + 수동 레이어** | 사용자의 수정이 항상 우선, 재분석해도 수동 수정 보존 |
+| **"의심되면 가린다"** (fail-safe) | 노출 1프레임이 과잉 모자이크보다 위험. 한 프레임에 박스 여러 개 허용 |
+| 저장은 SQLite 대신 **JSON + pickle 캐시** | 구조 단순, 원자적 저장(임시파일→교체)으로 충분 |
+| 모든 기능을 **하나의 QAction** 으로 정의 | 버튼·메뉴·우클릭·단축키가 항상 같은 동작/같은 활성 상태 |
+| 버튼 아이콘은 **글리프(문자)로 그려서** 사용 | 아이콘 파일 불필요, 오프라인, 라이선스 문제 없음 |
+| 테스트는 **합성 영상 + 정답 박스** | 실제 인물 영상은 개인정보 문제. 노출 여부를 픽셀 단위로 자동 측정 가능 |
+
+---
+
+## 4. 겪은 문제와 해결 (같은 실수 반복 금지 목록)
+
+### 4.1 감지·분석
+
+| 증상 | 원인 | 해결 | 위치 |
+|---|---|---|---|
+| YuNet 결과 0개 | 패딩·타일 좌표 보정 때 x,y 뿐 아니라 **w,h(2,3열)까지 빼고 더함** | 좌표 열만 보정: `XS=[0,4,6,8,10,12]`, `YS=[1,5,7,9,11,13]` | `detect.py` |
+| YOLOX 감지 수 적음 | OpenCV Zoo 예제는 RGB 변환하지만 이 모델은 **BGR 입력이 정답** (BGR 10개 vs RGB 3개) | BGR 그대로 입력 | `detect.py` |
+| 가장자리 얼굴이 6~9프레임 노출 | 역방향 확장이 **걸러진 잡음 감지(같은 얼굴 조각)와 부딪혀** 바로 멈춤 | 다른 "유효 트랙렛"의 감지와 부딪힐 때만 중단 | `analysis.extend_tracklets` |
+| 가장자리 외삽 박스가 화면 안쪽으로 이동 / 등장 전 프레임까지 30프레임 과잉 모자이크 | 역방향 외삽에서 **속도 부호를 두 번 뒤집음** | 속도는 항상 시간 순방향으로 계산, `step = v * direction` | `analysis._extrapolate` |
+| 기둥 뒤로 반쯤 가려질 때 얼굴 일부 노출 | 감지 박스가 **보이는 조각 크기로 작아짐** | 크기 안정화: 직전 15프레임 중앙값 크기와 합집합 | `Tracklet._stabilize` |
+| 가림 구간에서 전신 기반 박스가 엉뚱한 위치 | 잘못된 전신 박스 연결 | 짧은 공백은 보간 우선, 전신 연결은 5회 이상·표준편차<0.15 일 때만, 부분 가림 구간엔 보간 박스를 **추가** | `finalize_person`, `body_head_fill` |
+| 테스트 영상의 C 가 화면 중앙에 갑자기 등장 | 합성 영상 위치식에 `f` 대신 `f-30` 을 써야 했음 | 수정 | `tests/synth.py` |
+
+### 4.2 영상 입출력
+
+| 증상 | 원인 | 해결 |
+|---|---|---|
+| VFR 영상 내보내기 후 프레임 간격이 균등해짐 | 인코더 `codec_context.time_base` 기본값이 1/fps 라 PTS 반올림 | `ovs.codec_context.time_base = 원본 time_base` |
+| MPEG-4 인코더 열기 실패 (Invalid argument) | MPEG-4 는 time_base 분모가 16비트(≤65535)까지 | MPEG-4 일 때 1/(fps×1000) 로 제한 |
+| h264_nvenc 열기 실패 (Function not implemented) | 이 PC GPU 드라이버/빌드 미지원 | 첫 프레임 인코딩 실패 시 libx264 → h264_mf → mpeg4 자동 전환 |
+| MPEG-TS 에서 "프레임 0 을 읽을 수 없음" | TS 파일은 **탐색 후 프레임이 안 나오는** 경우가 있음 | 탐색 실패 시 컨테이너를 다시 열어 처음부터 순차 디코딩 (`seek_broken`) |
+| TS 자르기 결과에 음성 없음 | 음성은 절대 시간, 영상은 첫 프레임 기준 상대 시간 → **시작 오프셋(1.47초) 불일치** | 음성 시간에서 영상 첫 프레임 절대 시간(offset)을 뺌 |
+| (설계 단계에서 예방) 긴 영상 내보내기 시 메모리 폭증 | 영상 전부 쓴 뒤 음성 쓰면 muxer 가 모두 버퍼링 | 영상 프레임마다 음성을 교차 기록 (`_AudioPump.pump_until`) |
+| (예방) 스마트폰 회전 영상 | 표시 행렬 회전 | `frame.rotation` 반대 방향으로 픽셀 회전 후 처리·저장(메타데이터 0°) |
+
+### 4.3 GUI
+
+| 증상 | 원인 | 해결 |
+|---|---|---|
+| 재생 바 오른쪽 위젯이 `»` 로 숨겨짐 | 1600px 폭에서 버튼이 너무 많음 | 프레임 번호 칸은 자르기 바, 시간 표시는 타임라인 바, 범례는 타임라인 아래 줄로 이동 |
+| 종료 시 `QUndoStack already deleted` 오류 | 종료 중 시그널 발생 | `_safe_update()` 로 RuntimeError 무시 |
+| (예방) Space 키가 버튼을 눌러버림 | 포커스 가진 버튼이 Space 처리 | 모든 도구 버튼 `setFocusPolicy(Qt.NoFocus)` |
+| (예방) 숫자 입력칸에서 Enter 가 "검토 완료" 실행 | Return 단축키 충돌 | 포커스가 입력칸이면 검토 완료 대신 포커스만 영상으로 |
+
+### 4.4 실행 파일(PyInstaller)
+
+| 증상 | 원인 | 해결 |
+|---|---|---|
+| exe 실행 시 "Unhandled exception in script" (1) | `app\main.py` 기준으로 분석해 **`app` 패키지를 못 찾음** | `--paths .` 추가 |
+| (2) 창 모드에서만 실패 | `--windowed` 에서는 `sys.stdout/stderr = None` | `main.py` 맨 앞에서 devnull 로 대체 |
+| (3) `DLL load failed while importing QtGui` (콘솔 빌드는 정상) | 중첩 PowerShell 의 PATH 에 있던 **다른 프로그램의 구버전 `icudt58.dll`/`icuuc.dll`(+ api-ms-win-*.dll)** 이 번들에 섞여 Qt 가 잘못된 ICU 로드 | 빌드 후 `_internal` 의 `icu*.dll`, `api-ms-win-*.dll`, `ucrtbase.dll` 삭제 (Win10/11 내장) |
+| 원인 추적이 어려움 | 창 모드는 오류 출력이 안 보임 | `%APPDATA%\AIMosaicStudio\crash.log` 기록, `--selftest` 옵션 추가 |
+
+**디버깅 요령:** 창 모드 exe 가 실패하면 ① crash.log 확인 ② 같은 옵션에 `--console` 로 빌드해 비교 ③ 두 빌드의 `_internal` DLL 목록을 `comm` 으로 비교.
+
+### 4.5 도구·작업 환경 함정
+
+| 함정 | 대처 |
+|---|---|
+| Git Bash 의 `mktemp`(`/tmp/...`) 경로를 Windows Python/ffmpeg 가 못 찾음 | 임시 파일은 `C:/Users/.../scratchpad` 같은 Windows 경로 사용 |
+| Python `-I` 옵션으로 실행하면 사용자 site 의 패키지(markdown) 못 찾음 | 직접 작성한 스크립트는 `-I` 없이 실행 |
+| heredoc 안 Python 문자열의 `\\n`, `C:\\Users` 가 깨짐(실제 줄바꿈/`\U` 이스케이프 오류) | 경로·역슬래시가 들어가는 수정은 Edit 도구 사용 |
+| PowerShell 5.1 이 BOM 없는 UTF-8 `.ps1` 의 한글을 깨뜨림 | `.ps1` 은 **UTF-8 BOM** 으로 저장 |
+| `opencv-python` 과 `opencv-contrib-python` 동시 설치 시 충돌 | contrib 하나만 |
+| OpenCV 4.14 로 바꿔봤더니 더 느림 (YOLOX 502ms) | OpenCV 5.1 유지 |
+| `pip` "Cache entry deserialization failed" 경고 | 무시해도 됨 |
+
+---
+
+## 5. 검증 방법 (수정 후 반드시 실행)
+
+```powershell
+.\scripts\test.ps1          # 23개 테스트, 약 50초
+```
+
+| 테스트 | 확인 내용 |
+|---|---|
+| `test_selected_faces_never_exposed` | **대상 얼굴 노출 프레임 0** (최우선 지표) |
+| `test_edge_entry_covered_from_first_appearance` | 처음 보이는 프레임부터 모자이크 |
+| `test_occlusion_keeps_identity` | 기둥 뒤 가림 후 같은 인물 |
+| `test_excluded_person_mostly_unmasked` | 제외 인물이 25% 이상 가려지지 않음 |
+| `test_export_sync_and_original_untouched` | 프레임 수·길이·음성 일치, 원본 해시 불변, 파일명 증가 |
+| `test_vfr_timestamps_preserved` | 가변 프레임률 보존 |
+| `test_random_seek_equals_sequential` | 임의 탐색 = 순차 디코딩 픽셀 일치 |
+| `test_verify_*` | 누락 검사 정상/경고 |
+| `test_gui.py` | 모든 기능에 버튼+단축키 존재, 버튼 클릭 = 단축키 결과, 실행 취소 |
+
+형식 호환성 수동 점검(필요 시): FFmpeg 로 합성 영상을 MKV/AVI/MOV/WebM/WMV/TS/MPG/회전/무음으로 변환 → `probe` + 임의 탐색 + `export_mosaic` 결과 프레임 수·길이 비교. (2026-11-28 모두 통과)
+
+실행 파일 점검:
+```powershell
+dist\AIMosaicStudio\AIMosaicStudio.exe --selftest "영상.mp4"
+Get-Content $env:APPDATA\AIMosaicStudio\selftest.log
+```
+2026-11-28 결과: 인물 3명, 190프레임 내보내기+음성, DirectML GPU, 34초.
+
+---
+
+## 6. 코드 구조 (어디를 고치면 되는가)
+
+| 파일 | 역할 | 자주 고칠 곳 |
+|---|---|---|
+| `app/core/media.py` | 프레임 인덱스(PTS), `VideoReader`(탐색·캐시·TS 대응), `iter_frames` | 새 형식 문제 |
+| `app/core/detect.py` | YuNet/SFace/YOLOX, 경계 패딩·타일링, GPU 세션 | 감지 성능 |
+| `app/core/track.py` | `ByteTracker`, `FlowBoxTracker`(LK), IoU | 추적 품질 |
+| `app/core/analysis.py` | 6단계 분석, `merge_reanalysis` | 노출·과잉 모자이크 |
+| `app/core/mask.py` | `person_boxes`(수동>자동·보간), `render_boxes`(교차 보수적), `apply_mosaic`, 타임라인 상태 | 모자이크 모양·강도 |
+| `app/core/export.py` | 인코딩(PTS 보존·음성 교차·인코더 전환), 자르기, 누락 검사, 보고서 | 저장 문제 |
+| `app/core/project.py` | 데이터 모델·JSON 저장·폴더 규칙·파일명 | 저장 형식 |
+| `app/ui/actions.py` | **모든 버튼/단축키 정의 표 `ACTIONS`** | 기능·단축키 추가 |
+| `app/ui/main_window.py` | 도구 모음 배치, 핸들러, 실행 취소 명령, 작업 스레드 | 화면 동작 |
+| `app/ui/video_view.py` / `timeline.py` / `person_panel.py` | 영상 편집 / 타임라인 / 인물 목록·설정 | |
+| `tests/synth.py` / `evaluate.py` | 합성 영상+정답, 노출 측정 | 새 시나리오 |
+
+**새 버튼(기능) 추가 절차:** ① `actions.py` 의 `ACTIONS` 에 (id, 버튼글자, 설명, 단축키, 글리프, 영역, 토글) 추가 → ② `main_window._build_ui` 해당 도구 모음 목록에 id 추가 → ③ `_connect` 의 핸들러 사전에 함수 연결 → ④ 필요하면 `update_actions` 에 활성 조건 → `test_every_action_has_button_and_shortcut` 이 자동 검사.
+
+---
+
+## 7. 처음부터 다시 만들 때 / 다른 PC 로 옮길 때
+
+```powershell
+# 1) 폴더 복사 (.venv, dist 제외 가능)
+# 2) 설치 (Python 3.12 필요)
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
+# 3) 테스트
+.\scripts\test.ps1
+# 4) 실행 파일 (선택)
+powershell -ExecutionPolicy Bypass -File .\scripts\build_exe.ps1
+dist\AIMosaicStudio\AIMosaicStudio.exe --selftest tests\data\<영상>.mp4
+```
+
+GitHub 에 올릴 때: `.gitignore` 가 `.venv`, `dist`, `build`, 모델(onnx), 테스트 영상·사진, `Video_Mosaic_Project` 를 제외한다. 모델은 설치 스크립트가 받으므로 저장소에 넣지 않는다.
+
+---
+
+## 8. 성능 기준치 (이 PC)
+
+| 항목 | 값 |
+|---|---|
+| YuNet (960×540 + 패딩) | 약 62ms/프레임 (CPU) — 패딩 없으면 41ms, 640px 이면 31ms |
+| SFace | 약 16ms/얼굴 (3프레임마다) |
+| YOLOX | CPU 235ms / DirectML 31ms (2프레임마다) |
+| 전체 분석 | 960×540 약 6~7 fps → 1080p 10분 영상 45~60분 예상 |
+| 내보내기 | 실시간보다 빠름 (190프레임 2.8초) |
+
+---
+
+## 9. 남은 과제 (다음에 할 일 후보)
+
+1. **실제 영상 검증** (CCTV·바디캠·휴대폰) — 합성 영상만으로 검증됨. 실제 노출 사례를 `tests/` 시나리오로 추가.
+2. YuNet 을 onnxruntime(GPU)로 실행 (입력 640×640 고정 → 레터박스 + 디코딩 후처리 구현) → 분석 속도 2~3배 기대.
+3. 감지와 디코딩을 다른 스레드로 병렬화.
+4. 인물별 개별 모자이크 스타일.
+5. 긴 영상용 SQLite 저장, 타임라인 썸네일 미니맵.
+6. GitHub 저장소 업로드 (사용자 요청 시에만).
+
+---
+
+## 10. 작업 방식 메모 (Claude Code 로 이어서 작업할 때)
+
+- 사용자는 한국어로 소통, 경찰 업무 등 개인정보 영상에 쓸 수 있어야 함 → **로컬 처리·원본 보존·노출 0** 이 최우선.
+- 사용자가 명시하기 전에는 GitHub 에 커밋/푸시하지 않는다.
+- 설계 문서는 `reserch.md`(철자 그대로), 개발 기록은 이 파일, 사용법은 `manual.md`.
+- 수정 후에는 `.\scripts\test.ps1` 전부 통과를 확인하고, exe 를 다시 만들면 `--selftest` 로 확인.
+- md → pdf 변환: Python `markdown` 으로 HTML 생성(맑은 고딕 CSS) → Edge `--headless --print-to-pdf`.

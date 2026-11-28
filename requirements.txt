@@ -1,0 +1,10 @@
+# AI Video Mosaic Studio — 모두 무료 오픈소스
+PySide6>=6.7              # GUI (LGPL-3.0)
+av>=12                    # 동영상 디코딩/인코딩, FFmpeg 내장 (BSD)
+opencv-contrib-python>=4.10   # 영상 처리 + YuNet/SFace/YOLOX 실행 (Apache-2.0)
+numpy>=1.26
+scipy>=1.11               # 헝가리안 매칭
+pytest>=8                 # 테스트
+pytest-qt>=4.4            # 버튼·단축키 GUI 테스트
+# 선택(GPU 가속, 무료): onnxruntime-directml   ← install.ps1 에서 선택 설치
+# 선택(실행 파일 제작): pyinstaller

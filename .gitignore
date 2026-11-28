@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+models/*.onnx
+tests/data/*.mp4
+tests/data/group.jpg
+tests/data/cache/
+Video_Mosaic_Project/
+*.part.mp4
