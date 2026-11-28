@@ -159,6 +159,26 @@ class FlowBoxTracker:
         return [box[0] + float(dx), box[1] + float(dy), box[2], box[3]], float(conf)
 
 
+def global_motion(g0: np.ndarray, g1: np.ndarray, exclude=None) -> np.ndarray | None:
+    """화면 전체(카메라) 이동량 (dx, dy) — box 영역은 제외. 특징점이 부족하면 None."""
+    mask = np.full_like(g0, 255)
+    if exclude is not None:
+        x0, y0 = int(max(0, exclude[0])), int(max(0, exclude[1]))
+        x1, y1 = int(max(0, exclude[0] + exclude[2])), int(max(0, exclude[1] + exclude[3]))
+        mask[y0:y1, x0:x1] = 0
+    pts = cv2.goodFeaturesToTrack(g0, maxCorners=120, qualityLevel=0.01, minDistance=12, mask=mask)
+    if pts is None or len(pts) < 8:
+        return None
+    p1, st, _ = cv2.calcOpticalFlowPyrLK(g0, g1, pts, None, winSize=(21, 21), maxLevel=3)
+    if p1 is None:
+        return None
+    ok = st.reshape(-1) == 1
+    if ok.sum() < 8:
+        return None
+    d = (p1 - pts).reshape(-1, 2)[ok]
+    return np.median(d, 0)
+
+
 def to_gray(img: np.ndarray, scale: float) -> np.ndarray:
     g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     if scale != 1.0:

@@ -135,3 +135,61 @@ if __name__ == "__main__":
     out = os.path.join(HERE, "data", "synthetic.mp4")
     make(out)
     print("생성:", out)
+
+
+# ---------------------------------------------------------------- v0.2: 사라진 뒤 남는 모자이크 시나리오
+def _hair_texture(shape, rng):
+    """뒤통수(머리카락) 텍스처: 얼굴 없음."""
+    h, w = shape[:2]
+    t = np.zeros((h, w, 3), np.uint8)
+    t[:] = (40, 55, 75)
+    stripes = rng.integers(0, 40, (h, w, 1), dtype=np.uint8)
+    t = cv2.add(t, np.repeat(stripes, 3, 2))
+    for y in range(0, h, 3):
+        cv2.line(t, (0, y), (w - 1, (y + 15) % h), (25, 35, 50), 1)
+    return t
+
+
+def make_disappear(path: str, kind: str, n: int = 150) -> dict:
+    """kind='turn'    : 얼굴이 걸어가며 frame 45~75 동안 서서히 뒤돌아섬(머리카락 텍스처로 전환), 계속 이동.
+       kind='occlude' : 앞사람(무늬 있는 큰 물체)이 뒤에서 따라와 얼굴을 덮은 뒤, 얼굴 앞에서 같이 걸어감
+                        (플로우가 앞사람 몸을 따라가는 경우, 실제 영상 P4 사례).
+    반환 gt: 얼굴이 실제로 보이는 프레임의 정답 박스, 아니면 None."""
+    rng = np.random.default_rng(1)
+    crop, face = _sprites()[0]
+    hair = _hair_texture(crop.shape, rng)
+    bg = _background(rng)
+    occ_tex = rng.integers(30, 220, (360, 260, 3), dtype=np.uint8)
+    occ_tex = cv2.GaussianBlur(occ_tex, (5, 5), 0)
+    gt = []
+    c = av.open(path, "w")
+    vs = c.add_stream("libx264", rate=FPS)
+    vs.width, vs.height, vs.pix_fmt = W, H, "yuv420p"
+    vs.options = {"crf": "18", "preset": "veryfast"}
+    h, w = crop.shape[:2]
+    for f in range(n):
+        img = bg.copy()
+        x, y = int(250 + 2.0 * f), 120
+        g = (x + face[0], y + face[1], face[2], face[3])
+        if kind == "turn":
+            al = float(np.clip((75 - f) / 30.0, 0.0, 1.0))      # 1 = 얼굴, 0 = 뒤통수
+            img[y:y + h, x:x + w] = cv2.addWeighted(crop, al, hair, 1 - al, 0)
+            gt.append(g if al >= 0.5 else None)
+        else:
+            img[y:y + h, x:x + w] = crop
+            oh, ow = occ_tex.shape[:2]
+            ox = int(min(-260 + 7.0 * f, x + w / 2 - ow / 2))   # 따라잡은 뒤 얼굴 앞에서 같이 걸음
+            x0, x1 = max(0, ox), min(W, ox + ow)
+            if x1 > x0:
+                img[60:60 + oh, x0:x1] = occ_tex[:, x0 - ox:x1 - ox]
+            covered = max(0.0, min(g[0] + g[2], ox + ow) - max(g[0], ox)) / g[2]
+            # 정답 = 앞사람에 가려지지 않은 얼굴 부분 (가려진 부분은 노출이 아님)
+            vx0 = max(g[0], ox + ow) if ox < g[0] + g[2] else g[0]
+            gt.append((vx0, g[1], g[0] + g[2] - vx0, g[3]) if covered <= 0.3 else None)
+        fr = av.VideoFrame.from_ndarray(img, format="bgr24")
+        for pkt in vs.encode(fr):
+            c.mux(pkt)
+    for pkt in vs.encode(None):
+        c.mux(pkt)
+    c.close()
+    return {"gt": gt, "n": n}

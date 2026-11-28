@@ -1,4 +1,4 @@
-"""인물별 모자이크 상태 타임라인 (녹/주황/빨강/회색), 확대/축소, 클릭 이동."""
+"""인물별 모자이크 상태 타임라인 (녹/주황/보라/빨강/회색), 확대/축소, 클릭 이동."""
 from __future__ import annotations
 
 import numpy as np
@@ -6,11 +6,12 @@ from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from ..core.project import GREEN, GREY, NONE, ORANGE, RED
+from ..core.project import GREEN, GREY, NONE, ORANGE, RANK_STATE, RED, STALE, STATE_RANK
 
-COLORS = {GREEN: QColor("#2e9d4c"), ORANGE: QColor("#f08c00"), RED: QColor("#d62828"), GREY: QColor("#9e9e9e")}
-RANK = np.array([0, 2, 3, 4, 1], np.uint8)        # 상태값 → 우선순위
-UNRANK = np.array([NONE, GREY, GREEN, ORANGE, RED], np.uint8)
+COLORS = {GREEN: QColor("#2e9d4c"), ORANGE: QColor("#f08c00"), RED: QColor("#d62828"), GREY: QColor("#9e9e9e"),
+          STALE: QColor("#8e44ad")}
+RANK = np.array(STATE_RANK, np.uint8)        # 상태값 → 우선순위
+UNRANK = np.array(RANK_STATE, np.uint8)
 LABEL_W = 120
 RULER_H = 18
 ROW_H = 16

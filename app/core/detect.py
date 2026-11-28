@@ -106,6 +106,39 @@ class FaceDetector:
         return f
 
 
+    def detect_roi(self, img: np.ndarray, box, score: float = 0.3, expand: float = 1.6) -> bool:
+        """box 주변만 잘라 낮은 임계값으로 얼굴이 아직 있는지 재검사 (v0.2 소멸 검증).
+        box 와 중심이 가까운 얼굴이 하나라도 있으면 True."""
+        H, W = img.shape[:2]
+        x, y, w, h = box[:4]
+        cx, cy = x + w / 2, y + h / 2
+        ew, eh = w * expand, h * expand
+        x0, y0 = int(max(0, cx - ew / 2)), int(max(0, cy - eh / 2))
+        x1, y1 = int(min(W, cx + ew / 2)), int(min(H, cy + eh / 2))
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            return False
+        crop = img[y0:y1, x0:x1]
+        # 얼굴이 너무 작으면 키우고(최소 64px), 너무 크면 줄임(최대 320px)
+        s = min(4.0, max(64.0 / max(1.0, min(w, h)), 1.0))
+        s = min(s, 320.0 / max(crop.shape[:2]))
+        if abs(s - 1.0) > 1e-3:
+            crop = cv2.resize(crop, (max(1, int(crop.shape[1] * s)), max(1, int(crop.shape[0] * s))))
+        p = int(max(crop.shape[:2]) * 0.15)
+        crop = cv2.copyMakeBorder(crop, p, p, p, p, cv2.BORDER_CONSTANT, value=(114, 114, 114))
+        old = self.score
+        self.net.setScoreThreshold(score)
+        try:
+            f = self._run(crop)
+        finally:
+            self.net.setScoreThreshold(old)
+        for r in f:
+            fx = (r[0] - p) / s + x0 + r[2] / s / 2
+            fy = (r[1] - p) / s + y0 + r[3] / s / 2
+            if abs(fx - cx) < w * 0.6 and abs(fy - cy) < h * 0.6 and r[2] / s > w * 0.3:
+                return True
+        return False
+
+
 class FaceEmbedder:
     def __init__(self):
         self.net = cv2.FaceRecognizerSF.create(model_path(SFACE), "")

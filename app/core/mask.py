@@ -4,7 +4,8 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from .project import GREEN, GREY, NONE, ORANGE, RED, SRC_STATE, Person, Project, Style, nearest_keys
+from .project import (EST_SRC, GREEN, GREY, NONE, ORANGE, RANK_STATE, RED, SRC_STATE, STALE, STALE_SEC,
+                      STATE_RANK, Person, Project, Style, nearest_keys)
 from .track import iou
 
 MAX_MANUAL_INTERP = 100000  # 수동 키프레임 보간 최대 간격(프레임)
@@ -90,14 +91,31 @@ def apply_mosaic(img: np.ndarray, boxes: list, st: Style, inplace: bool = False)
     return out
 
 
-def status_arrays(pr: Project, n: int) -> dict[int, np.ndarray]:
-    """인물별 프레임 상태 배열 (0 없음, 1 녹, 2 주황, 3 빨강, 4 회색)."""
+def _stale_frames(p: Person, n: int, lim: int) -> list:
+    """얼굴 감지(det/trk)에서 lim 프레임 넘게 떨어진 추정 박스 프레임 (v0.2)."""
+    dets = np.array(sorted(f for f, bs in p.auto.items() if any(b[4] in ("det", "trk") for b in bs)))
+    if not len(dets):
+        return []
+    est = np.array(sorted(f for f, bs in p.auto.items() if 0 <= f < n and bs and
+                          all(b[4] in EST_SRC for b in bs)))
+    if not len(est):
+        return []
+    i = np.searchsorted(dets, est)
+    d = np.minimum(np.abs(est - dets[np.clip(i - 1, 0, len(dets) - 1)]), np.abs(dets[np.clip(i, 0, len(dets) - 1)] - est))
+    return est[d > lim].tolist()
+
+
+def status_arrays(pr: Project, n: int, fps: float = 30.0) -> dict[int, np.ndarray]:
+    """인물별 프레임 상태 배열 (0 없음, 1 녹, 2 주황, 3 빨강, 4 회색, 5 보라=감지에서 먼 추정)."""
     res = {}
+    lim = int(STALE_SEC * fps)
     for p in pr.persons:
         a = np.zeros(n, np.uint8)
         for f, bs in p.auto.items():
             if 0 <= f < n and bs:
                 a[f] = max(SRC_STATE.get(b[4], ORANGE) for b in bs) if bs else 0
+        for f in _stale_frames(p, n, lim):
+            a[f] = STALE
         lo, hi = p.span()
         # 등장 구간 안의 짧은 공백 = 감지 누락 의심(빨강)
         if lo is not None and p.auto:
@@ -115,6 +133,7 @@ def status_arrays(pr: Project, n: int) -> dict[int, np.ndarray]:
                     seg = a[k0 + 1:k1]
                     seg[seg == NONE] = GREEN
                     seg[seg == RED] = GREEN
+                    seg[seg == STALE] = GREEN
         if not p.selected:
             a[a > 0] = GREY
         res[p.id] = a
@@ -122,14 +141,14 @@ def status_arrays(pr: Project, n: int) -> dict[int, np.ndarray]:
 
 
 def overall(stat: dict[int, np.ndarray], pr: Project, n: int) -> np.ndarray:
-    # 상태 → 우선순위 (없음 < 회색 < 녹 < 주황 < 빨강)
-    to_rank = np.array([0, 2, 3, 4, 1], np.uint8)     # 인덱스 = 상태값
-    to_state = np.array([NONE, GREY, GREEN, ORANGE, RED], np.uint8)
+    # 상태 → 우선순위 (없음 < 회색 < 녹 < 주황 < 보라 < 빨강)
+    to_rank = np.array(STATE_RANK, np.uint8)     # 인덱스 = 상태값
+    to_state = np.array(RANK_STATE, np.uint8)
     r = np.zeros(n, np.uint8)
     for p in pr.persons:
         if p.selected:
             r = np.maximum(r, to_rank[stat[p.id]])
     for f, *_ in pr.issues:
         if 0 <= f < n:
-            r[f] = 4
+            r[f] = STATE_RANK[RED]
     return to_state[r]

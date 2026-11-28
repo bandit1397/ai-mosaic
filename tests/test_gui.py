@@ -89,3 +89,20 @@ def test_marks_and_tool_toggle(win, qtbot):
     assert win.view.mode == "add" and win.reg["tool_add"].isChecked()
     click(win, win.tb_edit, "tool_select", qtbot)
     assert win.view.mode == "select"
+
+
+def test_clear_estimates_keeps_detections(win, qtbot):
+    """v0.2 '추정지우기': 구간 안의 추정 박스만 지우고 감지 박스는 남긴다. 버튼 = 단축키, 실행취소 가능."""
+    p = win.pr.new_person()
+    p.auto = {f: [[10, 10, 40, 40, "det" if f < 20 else "flow", 0.9]] for f in range(10, 40)}
+    win.sel_pid = p.id
+    win.changed(structure=True)
+    win.pr.trim_in, win.pr.trim_out = 10, 39
+    win.update_actions()
+    click(win, win.tb_edit, "clear_est", qtbot)
+    from app.core.mask import person_boxes
+    assert person_boxes(p, 15) and not person_boxes(p, 25)
+    qtbot.keyClick(win.view, Qt.Key_Z, Qt.ControlModifier)
+    assert person_boxes(win.pr.person(p.id), 25)
+    qtbot.keyClick(win.view, Qt.Key_Delete, Qt.ControlModifier | Qt.ShiftModifier)
+    assert not person_boxes(win.pr.person(p.id), 25)

@@ -172,3 +172,46 @@ def test_project_roundtrip(tmp_path):
     assert q.persons[0].auto[3][0][:4] == [1, 2, 3, 4]
     assert q.persons[0].manual == {4: None, 5: [1, 1, 2, 2]}
     assert q.trim_in == 3 and q.checked == [[1, 2]]
+
+
+# ---------------------------------------------------------------- v0.2: 사라진 뒤 남는 모자이크
+@pytest.mark.parametrize("kind", ["turn", "occlude"])
+def test_no_stale_mosaic_after_disappear(tmp_path, kind):
+    from tests.evaluate import stale_frames
+    path = str(tmp_path / f"{kind}.mp4")
+    meta = synth.make_disappear(path, kind)
+    info = probe(path)
+    s = AnalysisSettings()
+    pr = Project(video_path=path, folder=str(tmp_path / "proj"))
+    pr.persons = analyze(info, s, cache_dir=str(tmp_path / "cache"))
+    # 얼굴이 보이는 동안은 노출 0
+    assert exposure(pr, meta["gt"]) == []
+    # 사라진 뒤에는 TTL(0.6초) + 시간 여유 + 여유 3프레임 안에 모자이크가 끝나야 함
+    allow = int(s.flow_ttl_sec * info.fps) + s.pad_frames + 3
+    st = stale_frames(pr, meta["gt"], allow)
+    assert st == [], (kind, len(st), st[:3], st[-3:])
+
+
+def test_prune_stale_and_status():
+    """v0.2: 감지에서 먼 추정 박스는 정리, 가림 공백(두 감지 사이)은 유지, 1초 넘는 추정은 보라 상태."""
+    from app.core.analysis import prune_stale
+    from app.core.mask import status_arrays
+    from app.core.project import STALE
+    s = AnalysisSettings()
+    fps = 30
+    b = lambda src: [0, 0, 10, 10, src, 0.5]
+    boxes = {f: b("det") for f in range(0, 10)}
+    boxes.update({f: b("body") for f in range(10, 200)})        # 끝없이 이어지는 전신 추정
+    boxes.update({f: b("det") for f in range(300, 310)})
+    boxes.update({f: b("interp") for f in range(310, 400)})     # 3초 가림 보간
+    boxes.update({f: b("det") for f in range(400, 410)})
+    removed = prune_stale(boxes, fps, s)
+    reach = int(s.body_reach_sec * fps) + s.pad_frames
+    assert max(f for f in boxes if f < 300) == 9 + reach
+    assert removed == 190 - reach
+    assert all(f in boxes for f in range(310, 400))               # 두 감지 사이(≤6초)는 유지
+    p = Person(id=1, auto={f: [v] for f, v in boxes.items()})
+    pr = Project(video_path="x.mp4", folder=".")
+    pr.persons = [p]
+    st = status_arrays(pr, 410, fps)[1]
+    assert st[350] == STALE and st[315] != STALE and st[5] != STALE

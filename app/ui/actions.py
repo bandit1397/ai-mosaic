@@ -26,6 +26,8 @@ ACTIONS = [
     ("shape_ellipse", "타원", "모자이크 모양: 타원", "E", "⬭", "edit", True),
     ("delete", "삭제", "선택 영역 삭제(현재 프레임)", "Delete", "🗑", "edit", False),
     ("delete_range", "구간삭제", "선택 인물의 시작~종료점 구간 박스 삭제", "Shift+Delete", "🧹", "edit", False),
+    ("clear_est", "추정지우기", "선택 인물의 시작~종료점 구간에서 추정 박스(감지 아님)만 삭제", "Ctrl+Shift+Delete", "🧽",
+     "edit", False),
     ("track", "추적", "선택 박스에서 정/역방향 자동 추적", "T", "⇆", "edit", False),
     ("key", "키프레임", "현재 박스를 수동 키프레임으로 고정", "K", "◆", "edit", False),
     ("unkey", "자동복원", "이 프레임의 수동 수정 제거(자동 결과로)", "Shift+K", "⟲", "edit", False),
@@ -53,7 +55,7 @@ ACTIONS = [
     ("clear_marks", "지우기", "시작/종료점 지우기", "Ctrl+Shift+I", "⌫", "trim", False),
     ("trim", "자르기 저장", "지정 구간을 02_Trimmed 에 저장", "Ctrl+T", "✂", "trim", False),
     # 타임라인
-    ("check", "검토완료", "현재 주황/빨강 구간을 '확인함'으로 표시", "Return", "✔", "timeline", False),
+    ("check", "검토완료", "현재 주황/보라/빨강 구간을 '확인함'으로 표시", "Return", "✔", "timeline", False),
     ("tl_zoom_in", "확대", "타임라인 확대", "Ctrl+Up", "➕", "timeline", False),
     ("tl_zoom_out", "축소", "타임라인 축소", "Ctrl+Down", "➖", "timeline", False),
 ]

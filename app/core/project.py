@@ -11,6 +11,12 @@ from dataclasses import asdict, dataclass, field
 
 # 박스 출처 → 타임라인 상태
 GREEN, ORANGE, RED, GREY, NONE = 1, 2, 3, 4, 0
+STALE = 5          # v0.2: 얼굴 감지에서 1초 넘게 떨어진 추정 박스 (보라, 검토 권장)
+STALE_SEC = 1.0
+EST_SRC = ("flow", "ext", "body", "interp", "pad")
+# 상태값 → 심각도 순위 (없음 < 회색 < 녹 < 주황 < 보라 < 빨강), 순위 → 상태값
+STATE_RANK = (0, 2, 3, 5, 1, 4)
+RANK_STATE = (NONE, GREY, GREEN, ORANGE, STALE, RED)
 SRC_STATE = {"det": GREEN, "trk": GREEN, "manual": GREEN, "track": GREEN,
              "flow": ORANGE, "body": ORANGE, "ext": ORANGE, "interp": ORANGE, "pad": ORANGE}
 SRC_NAME = {"det": "감지", "trk": "추적", "flow": "역/정방향 추적", "body": "전신 기반 추정",
@@ -40,6 +46,11 @@ class AnalysisSettings:
     pad_frames: int = 3          # 시간 여유
     cluster_sim: float = 0.42    # 동일 인물 판단 코사인 유사도
     cross_safe: bool = True      # 교차 시 보수적 처리
+    # v0.2: 얼굴이 사라진 뒤 남는 추정 박스 제한
+    flow_ttl_sec: float = 0.6    # 얼굴 재확인 없이 유지하는 역/정방향 추적
+    flow_max_sec: float = 1.5    # 얼굴 재확인이 될 때 최대 (역/정방향 추적 상한)
+    body_reach_sec: float = 1.0  # 얼굴 감지 구간 밖으로 전신 기반 추정이 뻗을 수 있는 시간
+    stale_check: bool = True     # 박스 안에 아직 얼굴이 있는지 검사 (소멸 검증)
 
 
 @dataclass
@@ -51,6 +62,8 @@ class Person:
     manual: dict = field(default_factory=dict)   # frame -> [x,y,w,h] | None(숨김)
     thumb: str | None = None
     misc: bool = False
+    weak: bool = False           # v0.2: 얼굴 감지가 적은 인물(근거 약함, 검토 권장)
+    pruned: int = 0              # v0.2: 분석 때 정리한 '얼굴 없는 추정 박스' 수
     _mkeys: list | None = field(default=None, repr=False, compare=False)
 
     def name(self) -> str:
@@ -130,6 +143,7 @@ class Project:
             "analyzed": self.analyzed, "next_pid": self.next_pid,
             "persons": [{
                 "id": p.id, "label": p.label, "selected": p.selected, "thumb": p.thumb, "misc": p.misc,
+                "weak": p.weak, "pruned": p.pruned,
                 "auto": {str(k): v for k, v in p.auto.items()},
                 "manual": {str(k): v for k, v in p.manual.items()},
             } for p in self.persons],
@@ -163,6 +177,7 @@ class Project:
         for q in d.get("persons", []):
             pr.persons.append(Person(id=q["id"], label=q.get("label", ""), selected=q.get("selected", True),
                                      thumb=q.get("thumb"), misc=q.get("misc", False),
+                                     weak=q.get("weak", False), pruned=q.get("pruned", 0),
                                      auto={int(k): v for k, v in q.get("auto", {}).items()},
                                      manual={int(k): v for k, v in q.get("manual", {}).items()}))
         return pr

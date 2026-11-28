@@ -110,6 +110,8 @@ class PersonPanel(QWidget):
                 it.setIcon(QIcon(pm))
             it.setToolTip(stats_text.get(p.id, ""))
             it.setForeground(QColor("#000") if p.selected else QColor("#888"))
+            if getattr(p, "weak", False):          # v0.2: 근거 약한 인물(얼굴 감지 적음) 표시
+                it.setBackground(QColor("#f3e5f5"))
             self.list.addItem(it)
             if p.id == sel_pid:
                 it.setSelected(True)

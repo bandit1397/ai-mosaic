@@ -53,3 +53,12 @@ def first_visible(gt_boxes, min_frac=0.05):
         if g is not None and visible_mask(g).sum() >= min_frac * g[2] * g[3]:
             return f
     return None
+
+
+def stale_frames(pr, gt_boxes, allow: int):
+    """얼굴이 마지막으로 보인 뒤 allow 프레임이 지났는데 남아 있는 모자이크 프레임 목록."""
+    vis = [f for f, g in enumerate(gt_boxes) if g is not None]
+    if not vis:
+        return []
+    last = vis[-1]
+    return [f for f in range(last + allow + 1, len(gt_boxes)) if render_boxes(pr, f)]

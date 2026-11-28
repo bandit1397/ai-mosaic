@@ -20,7 +20,8 @@ from ..core import analysis as A
 from ..core.export import export_mosaic, trim, verify
 from ..core.mask import apply_mosaic, overall, person_boxes, render_boxes, status_arrays
 from ..core.media import VIDEO_EXTS, VideoReader, probe
-from ..core.project import (ORANGE, RED, SRC_NAME, Project, clear_temp, project_folder_for, sha256_file)
+from ..core.project import (EST_SRC, ORANGE, RED, SRC_NAME, STALE, Project, clear_temp, project_folder_for,
+                            sha256_file)
 from ..core.track import FlowBoxTracker, to_gray
 from .actions import ActionRegistry, load_settings, save_settings
 from .dialogs import SettingsDialog, ShortcutEditor, ShortcutHelp
@@ -141,7 +142,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction("종료", self.close)
         m = mb.addMenu("편집(&E)")
-        for aid in ("undo", "redo", None, "tool_select", "tool_add", "delete", "delete_range", "track", "key", "unkey",
+        for aid in ("undo", "redo", None, "tool_select", "tool_add", "delete", "delete_range", "clear_est", "track", "key", "unkey",
                     None, "merge", "split", None, "mark_in", "mark_out", "clear_marks", "check"):
             m.addSeparator() if aid is None else m.addAction(r[aid])
         m = mb.addMenu("보기(&V)")
@@ -184,7 +185,7 @@ class MainWindow(QMainWindow):
         self.tb_edit.setIconSize(QSize(20, 20))
         self.tb_edit.setOrientation(Qt.Vertical)
         for aid in ("tool_select", "tool_add", None, "shape_rect", "shape_ellipse", None, "delete", "delete_range",
-                    "track", "key", "unkey", None, "merge", "split", None, "preview", "boxes", None,
+                    "clear_est", "track", "key", "unkey", None, "merge", "split", None, "preview", "boxes", None,
                     "zoom_in", "zoom_out", "zoom_fit"):
             self.tb_edit.addSeparator() if aid is None else self.tb_edit.addAction(r[aid])
         self.addToolBar(Qt.LeftToolBarArea, self.tb_edit)
@@ -248,6 +249,7 @@ class MainWindow(QMainWindow):
         for aid in ("check", "tl_zoom_in", "tl_zoom_out"):
             self.tb_tl.addAction(r[aid])
         legend = QLabel('  <span style="color:#2e9d4c">■</span> 처리 완료  <span style="color:#f08c00">■</span> 가림·추적 확인'
+                        '  <span style="color:#8e44ad">■</span> 얼굴 없는 추정(1초+)'
                         '  <span style="color:#d62828">■</span> 검토 필요  <span style="color:#9e9e9e">■</span> 제외'
                         '  ▯ 키프레임  ▨ 확인함')
         bv.addWidget(self.tb_tl)
@@ -300,7 +302,7 @@ class MainWindow(QMainWindow):
             "help_keys": lambda: ShortcutHelp(self.reg, self).exec(),
             "tool_select": lambda: self._set_mode("select"), "tool_add": lambda: self._set_mode("add"),
             "shape_rect": lambda: self._set_shape("rect"), "shape_ellipse": lambda: self._set_shape("ellipse"),
-            "delete": self.delete_box, "delete_range": self.delete_range, "track": self.track_from_here,
+            "delete": self.delete_box, "delete_range": self.delete_range, "clear_est": self.clear_estimates, "track": self.track_from_here,
             "key": self.add_key, "unkey": self.remove_key, "merge": self.merge, "split": self.split,
             "preview": lambda: self.show_frame(), "boxes": self._toggle_boxes,
             "zoom_in": lambda: self.view.set_zoom(self.view.zoom * 1.25),
@@ -374,6 +376,7 @@ class MainWindow(QMainWindow):
         r["track"].setEnabled(editable and has_box)
         r["unkey"].setEnabled(editable and sel and self.cur in self.pr.person(self.sel_pid).manual if sel else False)
         r["delete_range"].setEnabled(editable and sel)
+        r["clear_est"].setEnabled(editable and sel)
         r["split"].setEnabled(editable and sel)
         r["merge"].setEnabled(editable and len(self.panel.selected_pids()) >= 2)
         r["undo"].setEnabled(editable and self.undo.canUndo())
@@ -395,13 +398,15 @@ class MainWindow(QMainWindow):
             lo, hi = p.span()
             if lo is not None:
                 txt[p.id] = (f"{p.name()}\n등장: {lo}~{hi} 프레임 ({lo / self.info.fps:.1f}~{hi / self.info.fps:.1f}초)\n"
-                             f"박스 {len(p.frames())}프레임, 수동 키프레임 {len(p.manual)}개")
+                             f"박스 {len(p.frames())}프레임, 수동 키프레임 {len(p.manual)}개"
+                             + (f"\n분석 때 정리한 얼굴 없는 추정 박스 {p.pruned}개" if p.pruned else "")
+                             + ("\n⚠ 근거 약함: 얼굴 감지가 적은 인물 — 실제 사람인지 확인하세요" if p.weak else ""))
         self.panel.set_persons(self.pr.persons, txt, self.sel_pid)
 
     def refresh_status(self):
         if not self.pr:
             return
-        st = status_arrays(self.pr, self.n)
+        st = status_arrays(self.pr, self.n, self.info.fps)
         self.overall_arr = overall(st, self.pr, self.n)
         rows = [(None, "전체(대상)", self.overall_arr, [], True)]
         for p in self.pr.persons:
@@ -617,7 +622,7 @@ class MainWindow(QMainWindow):
         if self.overall_arr is None:
             return
         o = self.overall_arr
-        bad = ((o == ORANGE) | (o == RED)).astype(bool)
+        bad = ((o == ORANGE) | (o == STALE) | (o == RED)).astype(bool)
         for a, b in self.pr.checked:
             bad[a:b + 1] = False
         f = self.cur
@@ -650,13 +655,13 @@ class MainWindow(QMainWindow):
             return
         o = self.overall_arr
         f = self.cur
-        if o[f] not in (ORANGE, RED):
-            self.statusBar().showMessage("현재 프레임은 검토 필요(주황/빨강) 구간이 아닙니다.", 4000)
+        if o[f] not in (ORANGE, STALE, RED):
+            self.statusBar().showMessage("현재 프레임은 검토 필요(주황/보라/빨강) 구간이 아닙니다.", 4000)
             return
         a = b = f
-        while a > 0 and o[a - 1] in (ORANGE, RED):
+        while a > 0 and o[a - 1] in (ORANGE, STALE, RED):
             a -= 1
-        while b < self.n - 1 and o[b + 1] in (ORANGE, RED):
+        while b < self.n - 1 and o[b + 1] in (ORANGE, STALE, RED):
             b += 1
         rng = [a, b]
 
@@ -765,6 +770,21 @@ class MainWindow(QMainWindow):
         if ch:
             self.undo.push(ManualCmd(self, p.id, ch, f"구간 삭제 {a}~{b}"))
 
+    def clear_estimates(self):
+        """v0.2: 선택 인물의 시작~종료점 구간에서 실제 감지가 없는 추정 박스만 삭제(수동 '없음')."""
+        p = self.pr.person(self.sel_pid) if self.sel_pid is not None else None
+        if not p:
+            return
+        a, b = self.pr.trim_in, self.pr.trim_out
+        if a is None or b is None:
+            QMessageBox.information(self, "추정 박스 지우기", "먼저 시작점(I)과 종료점(O)으로 구간을 지정하세요.")
+            return
+        ch = {f: (self._old(p, f), None) for f in range(min(a, b), max(a, b) + 1)
+              if f not in p.manual and p.auto.get(f) and all(x[4] in EST_SRC for x in p.auto[f])}
+        if ch:
+            self.undo.push(ManualCmd(self, p.id, ch, f"추정 박스 지우기 {a}~{b}"))
+        self.statusBar().showMessage(f"{p.name()}: 추정 박스 {len(ch)}프레임 삭제 (감지 박스는 유지)", 5000)
+
     def add_key(self):
         p, r = self._sel_box()
         if not p or r is None:
@@ -865,7 +885,7 @@ class MainWindow(QMainWindow):
             p = self.pr.person(pid)
             m.addAction(f"{p.name()}: 모자이크 {'해제' if p.selected else '적용'}", lambda: self.set_mosaic(pid, None))
             m.addSeparator()
-            for aid in ("delete", "delete_range", "key", "unkey", "track", "split"):
+            for aid in ("delete", "delete_range", "clear_est", "key", "unkey", "track", "split"):
                 m.addAction(self.reg[aid])
         else:
             m.addAction(self.reg["tool_add"])
@@ -954,7 +974,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "AI 분석 완료",
                                     f"인물 {len(self.pr.persons)}명을 찾았습니다 (모자이크 대상 {n_sel}명).\n\n"
                                     "• 기본값은 '모든 인물 모자이크'입니다. 제외할 사람의 체크를 해제하세요.\n"
-                                    "• 타임라인의 주황/빨강 구간을 ⚠ 다음검토(Ctrl+→)로 확인하세요.\n"
+                                    "• 타임라인의 주황/보라/빨강 구간을 ⚠ 다음검토(Ctrl+→)로 확인하세요.\n"
                                     "• 내보내기 전에 🔎 누락 검사(F6)를 권장합니다.")
         self._start(fn, "AI 분석", done)
 
@@ -991,13 +1011,13 @@ class MainWindow(QMainWindow):
                 return
         o = self.overall_arr
         if o is not None:
-            bad = ((o == ORANGE) | (o == RED))
+            bad = ((o == ORANGE) | (o == STALE) | (o == RED))
             for a, b in self.pr.checked:
                 bad[a:b + 1] = False
             nb = int(bad.sum())
             if nb or self.pr.issues:
                 if QMessageBox.question(self, "내보내기 확인",
-                                        f"검토하지 않은 주황/빨강 프레임 {nb}개, 누락 검사 경고 {len(self.pr.issues)}건이 있습니다.\n"
+                                        f"검토하지 않은 주황/보라/빨강 프레임 {nb}개, 누락 검사 경고 {len(self.pr.issues)}건이 있습니다.\n"
                                         "그래도 내보낼까요?") != QMessageBox.Yes:
                     return
         pr, info, codec = self.pr, self.info, self.opts.get("codec", "libx264")

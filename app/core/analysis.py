@@ -5,10 +5,12 @@ Pass 2  ByteTrack 정방향 추적 → 얼굴 트랙렛 / 사람 트랙렛
 Pass 3  트랙렛 양끝 확장: 역방향·정방향 옵티컬 플로우 + 가장자리 외삽 (부분 등장/퇴장)
 Pass 4  트랙렛 연결(가림·재등장): 얼굴 특징 + 운동 예측, 헝가리안 매칭
 Pass 5  인물 클러스터링 (동시 등장 금지 제약)
-Pass 6  전신 기반 머리 추정, 공백 보간, 시간 여유, 대표 썸네일
+Pass 6  전신 기반 머리 추정(배타 연결·범위 제한), 공백 보간, 시간 여유, 대표 썸네일
+Pass 7  (v0.2) 얼굴 감지에서 너무 먼 추정 박스 정리 — 사라진 뒤 남는 모자이크 방지
 """
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import os
@@ -23,7 +25,7 @@ from scipy.optimize import linear_sum_assignment
 from .detect import FaceDetector, FaceEmbedder, PersonDetector
 from .media import VideoInfo, VideoReader, iter_frames
 from .project import AnalysisSettings, Person, Project
-from .track import ByteTracker, FlowBoxTracker, Track, iou, to_gray, visible_ratio
+from .track import ByteTracker, FlowBoxTracker, Track, global_motion, iou, to_gray, visible_ratio
 
 
 class Cancelled(Exception):
@@ -145,12 +147,45 @@ def _center(b):
 
 
 # ------------------------------------------------------------------ Pass 3
-def extend_tracklets(info: VideoInfo, tls: list[Tracklet], faces: dict, s: AnalysisSettings, progress, cancelled):
+def _body_near(bodies: dict, f: int, stride: int):
+    for d in range(0, stride + 1):
+        for g in (f - d, f + d):
+            if g in bodies:
+                return bodies[g]
+    return None
+
+
+def _in_torso(box, bodies_f, top: float = 0.3) -> bool:
+    """박스 중심이 어떤 사람 전신 박스의 '몸통'(위 30% 아래)에 있는가 → 앞사람 몸을 따라가는 중."""
+    if bodies_f is None or not len(bodies_f):
+        return False
+    cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
+    for bb in bodies_f:
+        if bb[0] <= cx <= bb[0] + bb[2] and bb[1] + bb[3] * top <= cy <= bb[1] + bb[3]:
+            return True
+    return False
+
+
+def extend_tracklets(info: VideoInfo, tls: list[Tracklet], faces: dict, s: AnalysisSettings, progress, cancelled,
+                     bodies: dict | None = None):
+    """트랙렛 양끝을 옵티컬 플로우로 확장.
+    v0.2: 얼굴이 사라진 뒤 배경·앞사람을 따라가지 않도록 수명(TTL)과 소멸 검증을 둔다.
+      - 확장 길이: 소멸 검증 사용 시 최대 flow_max_sec, 아니면 flow_ttl_sec
+      - flow_ttl_sec 이후에는 최근 0.3초 안에 얼굴 재검사(낮은 임계값)가 성공해야 계속
+      - 얼굴 재검사 실패가 0.2초 이어지는 동안 박스가 배경(카메라 이동)과 같이 움직이거나
+        다른 사람의 몸통 위에 있으면 중단"""
     W, H = info.width, info.height
-    E = max(3, int(s.ext_sec * info.fps))
+    fps = info.fps
+    check = s.stale_check
+    E = max(3, int(min(s.ext_sec, s.flow_max_sec if check else s.flow_ttl_sec) * fps))
+    TTL = max(2, int(s.flow_ttl_sec * fps))
+    MISS = max(2, int(0.3 * fps))
+    STUCK = max(2, int(0.2 * fps))
     scale = min(1.0, 960 / max(W, H))
     flow = FlowBoxTracker()
+    fd = FaceDetector(score=0.3, max_side=s.max_side) if check else None
     reader = VideoReader(info, cache_size=E + 8)
+    bodies = bodies or {}
     # 다른 '유효 트랙렛'의 감지 박스 (잡음 감지는 제외)
     owner = defaultdict(list)
     for ti, t in enumerate(tls):
@@ -173,16 +208,17 @@ def extend_tracklets(info: VideoInfo, tls: list[Tracklet], faces: dict, s: Analy
                 box = [v * scale for v in t.boxes[f0][:4]]
                 prev_k = order[0]
                 stopped_near_edge = False
-                for k in order[1:]:
+                miss = stuck = 0
+                for step_i, k in enumerate(order[1:], 1):
                     f = a + k
                     if prev_k not in grays:
                         grays[prev_k] = to_gray(frames[prev_k], scale)
                     grays[k] = to_gray(frames[k], scale)
                     nb, conf = flow.step(grays[prev_k], grays[k], box)
+                    gk0 = prev_k
                     prev_k = k
                     if nb is None or conf < 0.35:
-                        stopped_near_edge = visible_ratio([v / scale for v in box], W, H) < 0.98 or \
-                            _near_edge([v / scale for v in box], W, H)
+                        stopped_near_edge = visible_ratio([v / scale for v in box], W, H) < 0.98 or                             _near_edge([v / scale for v in box], W, H)
                         break
                     full = [v / scale for v in nb]
                     vis = visible_ratio(full, W, H)
@@ -192,6 +228,22 @@ def extend_tracklets(info: VideoInfo, tls: list[Tracklet], faces: dict, s: Analy
                     if f in owner and f not in t.boxes:
                         if any(oi != ti and iou(full, d) > 0.3 for oi, d in owner[f]):
                             break
+                    if check:
+                        # 소멸 검증: 얼굴이 아직 있는가 (화면에 충분히 보일 때만 의미 있음)
+                        if vis > 0.6 and fd.detect_roi(frames[k], full):
+                            miss = stuck = 0
+                        else:
+                            miss += 1
+                            if vis > 0.6:
+                                gm = global_motion(grays[gk0], grays[k], nb)
+                                dx, dy = nb[0] - box[0], nb[1] - box[1]
+                                bg = gm is not None and abs(dx - gm[0]) < 0.5 and abs(dy - gm[1]) < 0.5
+                                torso = _in_torso(full, _body_near(bodies, f, s.person_stride))
+                                stuck = stuck + 1 if (bg or torso) else 0
+                        if step_i > TTL and miss > MISS:
+                            break
+                        if stuck >= STUCK and miss >= STUCK:
+                            break
                     if f not in t.boxes:
                         t.boxes[f] = [*full, "flow", conf]
                     box = nb
@@ -200,7 +252,8 @@ def extend_tracklets(info: VideoInfo, tls: list[Tracklet], faces: dict, s: Analy
                     stopped_near_edge = _near_edge([v / scale for v in box], W, H)
                 # 가장자리 외삽: 화면 밖으로 완전히 나갈 때까지 등속 연장
                 if stopped_near_edge:
-                    _extrapolate(t, direction, E, W, H, info.frame_count)
+                    _extrapolate(t, direction, max(3, int(s.ext_sec * fps)), W, H, info.frame_count,
+                                 still_cap=max(2, int(0.3 * fps)))
     finally:
         reader.close()
 
@@ -209,7 +262,9 @@ def _near_edge(b, W, H, m=0.6):
     return b[0] < b[2] * m or b[1] < b[3] * m or b[0] + b[2] > W - b[2] * m or b[1] + b[3] > H - b[3] * m
 
 
-def _extrapolate(t: Tracklet, direction: int, E: int, W, H, n):
+def _extrapolate(t: Tracklet, direction: int, E: int, W, H, n, still_cap: int | None = None):
+    """가장자리에서 등속 연장 — 화면 밖으로 완전히 나가면 끝.
+    v0.2: 화면 밖을 향해 움직이지 않는 경우(거의 정지·안쪽으로 이동)는 still_cap 프레임까지만."""
     fs = sorted(t.boxes)
     edge_f = fs[0] if direction < 0 else fs[-1]
     ref = fs[:8] if direction < 0 else fs[-8:]
@@ -218,18 +273,21 @@ def _extrapolate(t: Tracklet, direction: int, E: int, W, H, n):
         v = (np.array(t.boxes[fb][:4]) - np.array(t.boxes[fa][:4])) / max(1, fb - fa)
     else:
         v = np.zeros(4)
-    # 이동이 거의 없으면 가장 가까운 화면 경계 방향으로 천천히 이동한다고 가정
     b = np.array(t.boxes[edge_f][:4], float)
-    speed = np.hypot(v[0], v[1])
-    if speed < 0.5:
-        cx, cy = b[0] + b[2] / 2, b[1] + b[3] / 2
+    step = v * direction
+    step[2:] = 0
+    # 진행 방향이 화면 밖(가까운 경계)을 향하는가
+    cx, cy = b[0] + b[2] / 2, b[1] + b[3] / 2
+    outward = (step[0] < -0.5 and cx < W / 2) or (step[0] > 0.5 and cx > W / 2) or               (step[1] < -0.5 and cy < H / 2) or (step[1] > 0.5 and cy > H / 2)
+    if not outward:
+        # 이동이 거의 없으면 가장 가까운 화면 경계 방향으로 천천히 이동한다고 가정 (짧게만)
         d = [cx, W - cx, cy, H - cy]
         k = int(np.argmin(d))
         u = [(-1, 0), (1, 0), (0, -1), (0, 1)][k]
         sp = max(1.0, b[2] * 0.05)
-        v = np.array([u[0] * sp, u[1] * sp, 0, 0]) * (1 if direction > 0 else -1)
-    step = v * direction
-    step[2:] = 0
+        step = np.array([u[0] * sp, u[1] * sp, 0, 0], float)
+        if still_cap is not None:
+            E = min(E, still_cap)
     grow = 1.0
     for i in range(1, E + 1):
         f = edge_f + i * direction
@@ -251,6 +309,7 @@ def stitch(tls: list[Tracklet], fps: float, s: AnalysisSettings):
     G = int(s.stitch_gap_sec * fps)
     nA = len(tls)
     C = np.full((nA, nA), 1e6)
+    SIM = {}
     for i, A in enumerate(tls):
         ea = A.emb("tail")
         va = A.vel("tail")
@@ -270,6 +329,7 @@ def stitch(tls: list[Tracklet], fps: float, s: AnalysisSettings):
                 if sim < 0.30 or dm > 6:
                     continue
                 c = (1 - sim) + 0.15 * min(dm, 4) + 0.3 * sr
+                SIM[(i, j)] = sim
             else:
                 if dm > 1.2 or sr > 0.6 or gap > fps * 1.5:
                     continue
@@ -283,7 +343,8 @@ def stitch(tls: list[Tracklet], fps: float, s: AnalysisSettings):
                 links.append((i, j, float(C[i, j])))
     nxt = {i: j for i, j, _ in links}
     prv = {j: i for i, j, _ in links}
-    review = {(i, j) for i, j, cst in links if cst > 0.75}
+    # 검토 필요 연결 → 얼굴 유사도(없으면 None). 긴 공백 보간은 유사도가 높을 때만 (v0.2)
+    review = {(i, j): SIM.get((i, j)) for i, j, cst in links if cst > 0.75}
     chains = []
     for i in range(nA):
         if i in prv:
@@ -335,33 +396,80 @@ def _interp_box(b0, b1, t):
     return [b0[i] + (b1[i] - b0[i]) * t for i in range(4)]
 
 
-def body_head_fill(boxes: dict, body_tracks: list, n: int):
-    """얼굴이 안 보이는 프레임에서 연결된 전신 박스로 머리 위치 추정."""
-    face_frames = [f for f, b in boxes.items() if b[4] in ("det", "trk")]
-    if len(face_frames) < 3:
+def _face_frames(boxes: dict) -> list:
+    return sorted(f for f, b in boxes.items() if b[4] in ("det", "trk"))
+
+
+def body_match(boxes: dict, bt: dict, fps: float):
+    """얼굴 박스와 전신 트랙의 연결 점수와 상대 위치. 조건을 만족하지 않으면 None (v0.2 강화)."""
+    face_frames = _face_frames(boxes)
+    if len(face_frames) < 3 or not bt:
+        return None
+    lo, hi = min(bt), max(bt)
+    inside = [f for f in face_frames if lo <= f <= hi]
+    need = max(8, int(0.5 * len(inside)))
+    rel = []
+    for f in inside:
+        bb = bt.get(f)
+        if bb is None:
+            continue
+        fb = boxes[f]
+        cx, cy = fb[0] + fb[2] / 2, fb[1] + fb[3] / 2
+        if bb[0] <= cx <= bb[0] + bb[2] and bb[1] <= cy <= bb[1] + bb[3] * 0.25:   # 머리는 전신 위 25% 안
+            rel.append(((cx - bb[0]) / bb[2], (cy - bb[1]) / bb[2], fb[2] / bb[2], fb[3] / bb[2]))
+    if len(rel) < need:
+        return None
+    r = np.array(rel)
+    if r[:, 0].std() >= 0.10 or r[:, 2].std() >= 0.10:
+        return None
+    # 정지 전신(포스터·사람 모양 물체): 얼굴이 전신 구간의 절반 이상에서 보일 때만 사용
+    cs = np.array([[v[0] + v[2] / 2, v[1] + v[3] / 2] for v in bt.values()])
+    mw = float(np.median([v[2] for v in bt.values()]))
+    if len(bt) > fps and np.ptp(cs, 0).max() < 0.05 * mw and len(inside) < 0.5 * len(bt):
+        return None
+    return len(rel), np.median(r, 0)
+
+
+def assign_bodies(box_sets: list, body_tracks: list, fps: float) -> list:
+    """인물 ↔ 전신 트랙 배타적 연결 (한 전신 트랙은 한 인물에만). 반환: 인물별 (트랙, 상대위치) 또는 None."""
+    out = [None] * len(box_sets)
+    if not box_sets or not body_tracks:
+        return out
+    C = np.full((len(box_sets), len(body_tracks)), 1e6)
+    rels = {}
+    for i, bx in enumerate(box_sets):
+        for j, bt in enumerate(body_tracks):
+            m = body_match(bx, bt, fps)
+            if m is not None:
+                C[i, j] = -m[0]
+                rels[(i, j)] = m[1]
+    r, c = linear_sum_assignment(C)
+    for i, j in zip(r, c):
+        if C[i, j] < 1e5:
+            out[i] = (body_tracks[j], rels[(i, j)])
+    return out
+
+
+def body_head_fill(boxes: dict, body, n: int, fps: float, s: AnalysisSettings):
+    """얼굴이 안 보이는 프레임에서 연결된 전신 박스로 머리 위치 추정.
+    v0.2: ① 같은 인물의 두 얼굴 감지 사이 공백(≤ stitch_gap_sec) ② 얼굴 감지에서 body_reach_sec 이내만."""
+    if body is None:
         return
-    best = None
-    need = max(5, int(0.3 * len(face_frames)))
-    for bt in body_tracks:
-        rel = []
-        for f in face_frames:
-            bb = bt.get(f)
-            if bb is None:
-                continue
-            fb = boxes[f]
-            cx, cy = fb[0] + fb[2] / 2, fb[1] + fb[3] / 2
-            if bb[0] <= cx <= bb[0] + bb[2] and bb[1] <= cy <= bb[1] + bb[3] * 0.45:
-                rel.append(((cx - bb[0]) / bb[2], (cy - bb[1]) / bb[2], fb[2] / bb[2], fb[3] / bb[2]))
-        if len(rel) >= need and (best is None or len(rel) > len(best[1])):
-            r = np.array(rel)
-            if r[:, 0].std() < 0.15 and r[:, 2].std() < 0.15:
-                best = (bt, rel)
-    if best is None:
+    bt, (rx, ry, rw, rh) = body
+    dets = _face_frames(boxes)
+    if not dets:
         return
-    bt, rel = best
-    rx, ry, rw, rh = np.median(np.array(rel), 0)
+    reach = int(s.body_reach_sec * fps)
+    gap_max = int(s.stitch_gap_sec * fps)
     for f, bb in bt.items():
         if f in boxes or not (0 <= f < n):
+            continue
+        i = bisect.bisect_left(dets, f)
+        prv = dets[i - 1] if i > 0 else None
+        nxt = dets[i] if i < len(dets) else None
+        near = min(abs(f - x) for x in (prv, nxt) if x is not None)
+        bridged = prv is not None and nxt is not None and nxt - prv <= gap_max
+        if near > reach and not bridged:
             continue
         w, h = rw * bb[2] * 1.15, rh * bb[2] * 1.15
         cx, cy = bb[0] + rx * bb[2], bb[1] + ry * bb[2]
@@ -388,9 +496,10 @@ def body_tracks_dense(bodies: dict, fps: float) -> list[dict]:
 
 
 def finalize_person(boxes: dict, n: int, fps: float, s: AnalysisSettings, review_gaps: list,
-                    extra: dict, body_tracks: list | None = None):
+                    extra: dict, body=None):
     """공백 보간 → 가림 구간 안전 박스 → 전신 기반 추정 → 시간 여유.
-    extra: frame -> [추가 박스...] (한 프레임에 박스 여러 개 = 안전 우선)"""
+    extra: frame -> [추가 박스...] (한 프레임에 박스 여러 개 = 안전 우선)
+    body: assign_bodies 가 정한 (전신 트랙, 상대 위치) 또는 None"""
     fill = int(s.fill_gap_sec * fps)
     fs = sorted(boxes)
     for a, b in zip(fs, fs[1:]):
@@ -406,8 +515,7 @@ def finalize_person(boxes: dict, n: int, fps: float, s: AnalysisSettings, review
             for k in range(a + 1, b):
                 if boxes.get(k, [0] * 5)[4] in ("flow", "trk", "body", "ext"):
                     extra.setdefault(k, []).append([*_interp_box(boxes[a], boxes[b], (k - a) / g), "interp", 0.3])
-    if body_tracks:
-        body_head_fill(boxes, body_tracks, n)
+    body_head_fill(boxes, body, n, fps, s)
     fs = sorted(boxes)
     if not fs:
         return
@@ -417,13 +525,47 @@ def finalize_person(boxes: dict, n: int, fps: float, s: AnalysisSettings, review
             runs.append((st, a))
             st = b
     runs.append((st, fs[-1]))
+    # 시간 여유는 실제 얼굴 근거(감지·추적·플로우·외삽)로 끝나는 구간에만 — 추정이 추정을 늘리지 않게 (v0.2)
     for r0, r1 in runs:
         for k in range(1, s.pad_frames + 1):
             for f, ref in ((r0 - k, r0), (r1 + k, r1)):
-                if 0 <= f < n and f not in boxes:
+                if 0 <= f < n and f not in boxes and boxes[ref][4] in ("det", "trk", "flow", "ext"):
                     b = boxes[ref]
                     g = 1.15
                     boxes[f] = [b[0] - b[2] * (g - 1) / 2, b[1] - b[3] * (g - 1) / 2, b[2] * g, b[3] * g, "pad", 0.2]
+
+
+EST = ("flow", "ext", "body", "interp", "pad")
+
+
+def prune_stale(boxes: dict, fps: float, s: AnalysisSettings, weak: bool = False) -> int:
+    """Pass 7 (v0.2 안전망): 실제 얼굴 감지에서 너무 멀리 떨어진 추정 박스 제거. 제거 수 반환.
+    - 같은 인물의 두 감지 사이 공백(≤ stitch_gap_sec, 가림)의 보간·전신·플로우 박스는 유지
+    - 그 밖: flow·ext 는 max(flow_max, ext)초, body 는 body_reach_sec, interp 는 fill_gap_sec 까지 (+시간 여유)
+    - weak(근거 약한 인물): 모든 추정 박스를 flow_ttl_sec 이내로"""
+    dets = _face_frames(boxes)
+    if not dets:
+        return 0
+    pad = s.pad_frames
+    gap_max = int(s.stitch_gap_sec * fps)
+    lim = {"flow": max(s.flow_max_sec, s.ext_sec), "ext": max(s.flow_max_sec, s.ext_sec),
+           "body": s.body_reach_sec, "interp": s.fill_gap_sec, "pad": max(s.flow_max_sec, s.ext_sec)}
+    removed = 0
+    for f in [f for f, b in boxes.items() if b[4] in EST]:
+        src = boxes[f][4]
+        i = bisect.bisect_left(dets, f)
+        prv = dets[i - 1] if i > 0 else None
+        nxt = dets[i] if i < len(dets) else None
+        near = min(abs(f - x) for x in (prv, nxt) if x is not None)
+        bridged = prv is not None and nxt is not None and nxt - prv <= gap_max
+        if weak and src != "ext":      # 가장자리 외삽(화면 밖으로 나가는 중)은 근거 약한 인물도 유지
+            keep = near <= s.flow_ttl_sec * fps + pad
+        else:
+            keep = near <= lim[src] * fps + pad or (bridged and src in ("interp", "body", "flow"))
+        if not keep:
+            del boxes[f]
+            removed += 1
+    return removed
 
 
 # ------------------------------------------------------------------ 전체
@@ -443,7 +585,7 @@ def analyze(info: VideoInfo, s: AnalysisSettings, cache_dir: str | None = None,
     if cancelled():
         raise Cancelled()
 
-    extend_tracklets(info, tls, faces, s, progress, cancelled)
+    extend_tracklets(info, tls, faces, s, progress, cancelled, bodies)
 
     progress(0.86, "[4/6] 가림·재등장 연결")
     chains, review = stitch(tls, fps, s)
@@ -456,13 +598,17 @@ def analyze(info: VideoInfo, s: AnalysisSettings, cache_dir: str | None = None,
     misc = Person(id=0, misc=True)
     pid = 1
     groups.sort(key=lambda g: min(min(tls[t].s0 for t in ch) for ch in g["chains"]))
+    weak_n = max(10, int(0.3 * fps))
+    cands = []
     for g in groups:
         boxes: dict = {}
         review_gaps = []
         for ch in g["chains"]:
             for a, b in zip(ch, ch[1:]):
                 if (a, b) in review:
-                    review_gaps.append((tls[a].e0, tls[b].s0))
+                    sim = review[(a, b)]
+                    if sim is not None and sim >= 0.5:   # 얼굴이 같은 인물로 확신될 때만 긴 공백 보간
+                        review_gaps.append((tls[a].e0, tls[b].s0))
             for t in ch:
                 for f, b in tls[t].boxes.items():
                     if f not in boxes or b[4] in ("det", "trk"):
@@ -472,11 +618,20 @@ def analyze(info: VideoInfo, s: AnalysisSettings, cache_dir: str | None = None,
             for f, b in boxes.items():
                 misc.auto.setdefault(f, []).append(list(b))
             continue
+        cands.append((g, boxes, review_gaps))
+    weak_flags = [len(_face_frames(c[1])) < weak_n for c in cands]
+    bodies_of = assign_bodies([c[1] for c, w in zip(cands, weak_flags) if not w], btr, fps)
+    it = iter(bodies_of)
+    for (g, boxes, review_gaps), weak in zip(cands, weak_flags):
+        body = None if weak else next(it)
         extra: dict = {}
-        finalize_person(boxes, n, fps, s, review_gaps, extra, btr)
-        p = Person(id=pid)
+        finalize_person(boxes, n, fps, s, review_gaps, extra, body)
+        pruned = prune_stale(boxes, fps, s, weak)
+        if not boxes:
+            continue
+        p = Person(id=pid, weak=weak, pruned=pruned)
         pid += 1
-        p.auto = {f: [list(b)] + extra.get(f, []) for f, b in boxes.items()}
+        p.auto = {f: [list(b)] + [e for e in extra.get(f, [])] for f, b in boxes.items()}
         p._best = max(((f, b) for f, b in boxes.items() if b[4] == "det"),
                       key=lambda fb: fb[1][5] * min(fb[1][2], 160), default=None)
         persons.append(p)
