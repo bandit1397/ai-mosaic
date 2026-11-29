@@ -139,10 +139,17 @@ class Timeline(QWidget):
                 x = x2
             p.setPen(QPen(QColor("#1d3d6e"), 1))
             p.setBrush(QColor("#ffffff"))
-            for k in mkeys:
-                if self.v0 <= k < self.v1:
-                    xx = self._x(k)
-                    p.drawRect(QRectF(xx - 2, y + 5, 4, 6))   # ◆ 수동 키프레임 표시
+            # ◆ 수동 키프레임 표시 (v0.3: 연속 키는 띠 하나로)
+            i = 0
+            while i < len(mkeys):
+                j = i
+                while j + 1 < len(mkeys) and mkeys[j + 1] == mkeys[j] + 1:
+                    j += 1
+                k0, k1 = mkeys[i], mkeys[j]
+                if k1 >= self.v0 and k0 < self.v1:
+                    x0, x1 = self._x(k0), self._x(k1)
+                    p.drawRect(QRectF(x0 - 2, y + 5, max(4.0, x1 - x0 + 4), 6))
+                i = j + 1
             if ri == 0:
                 # 검토 완료 구간(줄무늬) + 누락 검사 경고
                 for a, b in self.checked:

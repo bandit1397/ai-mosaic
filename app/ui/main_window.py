@@ -18,7 +18,8 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QDockWidget, QFil
 from .. import __version__
 from ..core import analysis as A
 from ..core.export import export_mosaic, trim, verify
-from ..core.mask import apply_mosaic, overall, person_boxes, render_boxes, status_arrays
+from ..core.mask import (REMOVE, apply_mosaic, follow_changes, hold_changes, overall, person_boxes, render_boxes,
+                         status_arrays)
 from ..core.media import VIDEO_EXTS, VideoReader, probe
 from ..core.project import (EST_SRC, ORANGE, RED, SRC_NAME, STALE, Project, clear_temp, project_folder_for,
                             sha256_file)
@@ -29,9 +30,6 @@ from .person_panel import PersonPanel
 from .timeline import Timeline
 from .video_view import VideoView
 from .workers import Worker
-
-REMOVE = "__remove__"
-
 
 # ------------------------------------------------------------------ 실행 취소 명령
 class ManualCmd(QUndoCommand):
@@ -59,6 +57,26 @@ class ManualCmd(QUndoCommand):
 
     def undo(self):
         self._apply(0)
+
+
+class FollowCmd(ManualCmd):
+    """v0.3 따라그리기: 같은 세션·같은 인물의 연속 이동은 실행 취소 한 번으로 합친다."""
+    ID = 7301
+
+    def __init__(self, win, pid, changes, session):
+        super().__init__(win, pid, changes, f"따라그리기 {len(changes)}프레임")
+        self.session = session
+
+    def id(self):
+        return self.ID
+
+    def mergeWith(self, other):
+        if not isinstance(other, FollowCmd) or other.pid != self.pid or other.session != self.session:
+            return False
+        for f, (o, nv) in other.changes.items():
+            self.changes[f] = (self.changes[f][0], nv) if f in self.changes else (o, nv)
+        self.setText(f"따라그리기 {len(self.changes)}프레임")
+        return True
 
 
 class SnapshotCmd(QUndoCommand):
@@ -109,6 +127,9 @@ class MainWindow(QMainWindow):
         self.reader: VideoReader | None = None
         self.cur = 0
         self.sel_pid = None
+        self.follow_pid = None        # v0.3 따라그리기 중인 인물
+        self.follow_caps: set = set() # 이번 따라그리기 세션이 만든 끝막이(None) 프레임
+        self.follow_session = 0
         self.dirty = False
         self.worker: Worker | None = None
         self.overall_arr = None
@@ -142,8 +163,8 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction("종료", self.close)
         m = mb.addMenu("편집(&E)")
-        for aid in ("undo", "redo", None, "tool_select", "tool_add", "delete", "delete_range", "clear_est", "track", "key", "unkey",
-                    None, "merge", "split", None, "mark_in", "mark_out", "clear_marks", "check"):
+        for aid in ("undo", "redo", None, "tool_select", "tool_add", "delete", "delete_range", "clear_est", "track", "follow", "hold", "key",
+                    "unkey", None, "merge", "split", None, "mark_in", "mark_out", "clear_marks", "check"):
             m.addSeparator() if aid is None else m.addAction(r[aid])
         m = mb.addMenu("보기(&V)")
         for aid in ("preview", "boxes", "zoom_in", "zoom_out", "zoom_fit", "tl_zoom_in", "tl_zoom_out"):
@@ -185,7 +206,7 @@ class MainWindow(QMainWindow):
         self.tb_edit.setIconSize(QSize(20, 20))
         self.tb_edit.setOrientation(Qt.Vertical)
         for aid in ("tool_select", "tool_add", None, "shape_rect", "shape_ellipse", None, "delete", "delete_range",
-                    "clear_est", "track", "key", "unkey", None, "merge", "split", None, "preview", "boxes", None,
+                    "clear_est", "track", "follow", "hold", "key", "unkey", None, "merge", "split", None, "preview", "boxes", None,
                     "zoom_in", "zoom_out", "zoom_fit"):
             self.tb_edit.addSeparator() if aid is None else self.tb_edit.addAction(r[aid])
         self.addToolBar(Qt.LeftToolBarArea, self.tb_edit)
@@ -303,6 +324,7 @@ class MainWindow(QMainWindow):
             "tool_select": lambda: self._set_mode("select"), "tool_add": lambda: self._set_mode("add"),
             "shape_rect": lambda: self._set_shape("rect"), "shape_ellipse": lambda: self._set_shape("ellipse"),
             "delete": self.delete_box, "delete_range": self.delete_range, "clear_est": self.clear_estimates, "track": self.track_from_here,
+            "follow": self._toggle_follow, "hold": self.hold_range,
             "key": self.add_key, "unkey": self.remove_key, "merge": self.merge, "split": self.split,
             "preview": lambda: self.show_frame(), "boxes": self._toggle_boxes,
             "zoom_in": lambda: self.view.set_zoom(self.view.zoom * 1.25),
@@ -374,6 +396,8 @@ class MainWindow(QMainWindow):
         r["delete"].setEnabled(editable and has_box)
         r["key"].setEnabled(editable and has_box)
         r["track"].setEnabled(editable and has_box)
+        r["follow"].setEnabled(editable and (has_box or self.follow_pid is not None))
+        r["hold"].setEnabled(editable and has_box and self.pr.trim_in is not None and self.pr.trim_out is not None)
         r["unkey"].setEnabled(editable and sel and self.cur in self.pr.person(self.sel_pid).manual if sel else False)
         r["delete_range"].setEnabled(editable and sel)
         r["clear_est"].setEnabled(editable and sel)
@@ -460,6 +484,7 @@ class MainWindow(QMainWindow):
         self.pr, self.info = pr, info
         self.reader = VideoReader(info)
         self.undo.clear()
+        self._stop_follow()
         self.dirty = False
         self.cur = 0
         self.sel_pid = None
@@ -550,6 +575,7 @@ class MainWindow(QMainWindow):
         if self.reg["preview"].isChecked():
             disp = apply_mosaic(img, render_boxes(self.pr, n), self.pr.style)
         self.view.sel_pid = self.sel_pid
+        self.view.follow_pid = self.follow_pid
         self.view.set_frame(disp, boxes)
         self.spin.blockSignals(True)
         self.spin.setValue(n)
@@ -562,6 +588,8 @@ class MainWindow(QMainWindow):
             p = self.pr.person(self.sel_pid)
             bs = person_boxes(p, n) if p else []
             src = f"선택: {p.name()} — " + (", ".join(SRC_NAME.get(b[4], b[4]) for b in bs) if bs else "이 프레임에 박스 없음") if p else ""
+        if self.follow_pid is not None:
+            src = "🖐 따라그리기 켜짐 — " + src
         self.src_lbl.setText(src + "  ")
         self.update_actions()
 
@@ -573,6 +601,9 @@ class MainWindow(QMainWindow):
     def step(self, d: int):
         if self.play_timer.isActive():
             self.toggle_play()
+        if self.follow_pid is not None and self.pr and not self.busy:
+            self._follow_step(d)
+            return
         self.show_frame(self.cur + d)
 
     def _spin_changed(self, v):
@@ -696,6 +727,8 @@ class MainWindow(QMainWindow):
             tb.setToolButtonStyle(Qt.ToolButtonIconOnly if on else Qt.ToolButtonTextBesideIcon)
 
     def _on_view_select(self, pid):
+        if pid != self.follow_pid:
+            self._stop_follow()
         self.sel_pid = pid
         self.panel.select_pid(pid)
         self.timeline.sel_pid = pid
@@ -703,6 +736,8 @@ class MainWindow(QMainWindow):
         self.show_frame()
 
     def _select_person(self, pid):
+        if pid != self.follow_pid:
+            self._stop_follow()
         self.sel_pid = pid
         self.panel.select_pid(pid)
         self.timeline.sel_pid = pid
@@ -885,7 +920,7 @@ class MainWindow(QMainWindow):
             p = self.pr.person(pid)
             m.addAction(f"{p.name()}: 모자이크 {'해제' if p.selected else '적용'}", lambda: self.set_mosaic(pid, None))
             m.addSeparator()
-            for aid in ("delete", "delete_range", "clear_est", "key", "unkey", "track", "split"):
+            for aid in ("delete", "delete_range", "clear_est", "key", "unkey", "track", "follow", "hold", "split"):
                 m.addAction(self.reg[aid])
         else:
             m.addAction(self.reg["tool_add"])
@@ -918,6 +953,7 @@ class MainWindow(QMainWindow):
     def _start(self, fn, name, on_done):
         if self.busy:
             return
+        self._stop_follow()
         if self.play_timer.isActive():
             self.toggle_play()
         w = Worker(fn, name, self)
@@ -1097,6 +1133,91 @@ class MainWindow(QMainWindow):
             self.undo.push(ManualCmd(self, pid, ch, f"추적 {min(boxes)}~{max(boxes)}"))
             self.statusBar().showMessage(f"추적 완료: {min(ch)}~{max(ch)} 프레임 ({len(ch)}개 수동 키프레임)", 6000)
         self._start(fn, "선택 박스 추적", done)
+
+    # ================================================================ v0.3 따라그리기 · 구간고정
+    def _toggle_follow(self):
+        if not self.reg["follow"].isChecked():
+            self._stop_follow("따라그리기 끔")
+            return
+        p, r = self._sel_box() if self.pr else (None, None)
+        if not p or r is None:
+            self.reg["follow"].setChecked(False)
+            self.statusBar().showMessage("따라그리기: 먼저 박스가 있는 인물(영역)을 선택하세요.", 5000)
+            return
+        self.follow_pid = p.id
+        self.follow_caps = set()
+        self.follow_session += 1
+        self.statusBar().showMessage(f"🖐 따라그리기: {p.name()} — ←/→(Shift: 10프레임)로 넘기면 박스가 따라옵니다. "
+                                     "대상이 움직이면 박스를 끌어 맞추세요. F 로 끕니다.", 8000)
+        self.show_frame()
+
+    def _stop_follow(self, msg: str | None = None):
+        was = self.follow_pid is not None
+        self.follow_pid = None
+        self.follow_caps = set()
+        if self.reg["follow"].isChecked():
+            self.reg["follow"].setChecked(False)
+        if was:
+            self.view.follow_pid = None
+            self.view.update()
+            if msg:
+                self.statusBar().showMessage(msg, 5000)
+
+    def _follow_step(self, d: int):
+        p = self.pr.person(self.follow_pid)
+        if p is None:
+            self._stop_follow()
+            self.show_frame(self.cur + d)
+            return
+        r = self.view.selected_rect() if self.view.sel_pid == p.id else None
+        if r is None:
+            bs = person_boxes(p, self.cur)
+            r = bs[0][:4] if bs else None
+        target = max(0, min(self.n - 1, self.cur + d))
+        if r is None or target == self.cur:
+            self.show_frame(target)
+            return
+        ch, cap, stopped = follow_changes(p, r, self.cur, target, self.n, self.follow_caps)
+        self.follow_caps -= set(ch)
+        if cap is not None:
+            self.follow_caps.add(cap)
+        if ch:
+            changes = {f: (self._old(p, f), v) for f, v in ch.items()}
+            self.cur = target
+            self.undo.push(FollowCmd(self, p.id, changes, self.follow_session))
+        else:
+            self.show_frame(target)
+        if stopped:
+            self._stop_follow("숨김으로 지정한 프레임이 있어 따라그리기를 멈췄습니다 (덮어쓰지 않음).")
+            self.show_frame()
+
+    def hold_range(self):
+        p, r = self._sel_box()
+        if not p or r is None:
+            return
+        a, b = self.pr.trim_in, self.pr.trim_out
+        if a is None or b is None:
+            QMessageBox.information(self, "구간 고정", "먼저 시작점(I)과 종료점(O)으로 구간을 지정하세요.")
+            return
+        a, b = min(a, b), max(a, b)
+        ch = hold_changes(p, r, a, b, self.n)
+        nkeys = sum(1 for f in p.manual if a <= f <= b)
+        msg = (f"{p.name()}: 프레임 {a}~{b} ({b - a + 1}프레임, {(b - a + 1) / self.info.fps:.1f}초)에 "
+               f"이 박스를 고정합니다.")
+        if not (a <= self.cur <= b):
+            msg += f"\n현재 프레임({self.cur})의 박스를 사용합니다."
+        if nkeys:
+            msg += f"\n구간 안의 기존 수동 키 {nkeys}개를 바꿉니다."
+        default = QMessageBox.Yes
+        if p.auto:
+            nauto = sum(1 for f in range(a, b + 1) if f in p.auto)
+            msg += (f"\n\n⚠ AI 가 찾은 인물입니다. 이 구간의 AI 결과({nauto}프레임)를 덮어씁니다."
+                    "\n(놓친 대상을 가리려면 인물을 선택하지 않고 ➕ 추가로 새 영역을 그리는 것을 권장)")
+            default = QMessageBox.No
+        if QMessageBox.question(self, "구간 고정", msg, QMessageBox.Yes | QMessageBox.No, default) != QMessageBox.Yes:
+            return
+        self.undo.push(ManualCmd(self, p.id, {f: (self._old(p, f), v) for f, v in ch.items()}, f"구간 고정 {a}~{b}"))
+        self.statusBar().showMessage(f"{p.name()}: {a}~{b} 구간 고정 완료 — 중간 프레임에서 박스를 끌면 그 부분만 고쳐집니다.", 6000)
 
     # ================================================================ 기타
     def settings_dialog(self):

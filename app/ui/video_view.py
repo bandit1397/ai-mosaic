@@ -31,6 +31,7 @@ class VideoView(QWidget):
         self._arr = None
         self.boxes: list[dict] = []   # {pid, rect:[x,y,w,h], src, selected, name}
         self.sel_pid = None
+        self.follow_pid = None        # v0.3 따라그리기 중인 인물(청록 테두리)
         self.mode = "select"
         self.show_boxes = True
         self.zoom = 1.0
@@ -105,7 +106,9 @@ class VideoView(QWidget):
             for b in self.boxes:
                 r = self.to_view(b["rect"])
                 c = person_color(b["pid"]) if b["selected"] else QColor("#9e9e9e")
-                pen = QPen(c, 3 if b["pid"] == self.sel_pid else 2)
+                following = b["pid"] == self.follow_pid
+                pen = QPen(QColor("#00bcd4") if following else c,
+                           4 if following else 3 if b["pid"] == self.sel_pid else 2)
                 if b["src"] not in ("det", "trk", "manual", "track"):
                     pen.setStyle(Qt.DashLine)
                 p.setPen(pen)
@@ -128,6 +131,9 @@ class VideoView(QWidget):
         if self.mode == "add":
             p.setPen(QColor("#ffeb3b"))
             p.drawText(10, 20, "추가 모드: 드래그하여 모자이크 영역을 그리세요 (V: 선택 모드)")
+        if self.follow_pid is not None:
+            p.setPen(QColor("#00e5ff"))
+            p.drawText(10, 38, "🖐 따라그리기: ←/→ 로 넘기면 박스가 따라옵니다 — 움직이면 끌어서 맞추기 (F: 끄기)")
 
     @staticmethod
     def _handles(r: QRectF) -> dict:

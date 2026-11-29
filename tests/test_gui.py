@@ -106,3 +106,68 @@ def test_clear_estimates_keeps_detections(win, qtbot):
     assert person_boxes(win.pr.person(p.id), 25)
     qtbot.keyClick(win.view, Qt.Key_Delete, Qt.ControlModifier | Qt.ShiftModifier)
     assert not person_boxes(win.pr.person(p.id), 25)
+
+
+# ---------------------------------------------------------------- v0.3: 따라그리기·구간고정
+def test_follow_mode_and_single_undo(win, qtbot):
+    win.show_frame(5)
+    win._on_box_created([100.0, 100.0, 80.0, 80.0])
+    pid = win.sel_pid
+    qtbot.keyClick(win.view, Qt.Key_F)
+    assert win.follow_pid == pid and win.reg["follow"].isChecked()
+    for _ in range(5):
+        qtbot.keyClick(win.view, Qt.Key_Right)
+    p = win.pr.person(pid)
+    assert win.cur == 10 and all(p.manual.get(f) == [100.0, 100.0, 80.0, 80.0] for f in range(6, 11))
+    qtbot.keyClick(win.view, Qt.Key_Right, Qt.ShiftModifier)          # 10프레임: 사이 빈틈 없이
+    assert all(p.manual.get(f) for f in range(11, 21))
+    qtbot.keyClick(win.view, Qt.Key_Z, Qt.ControlModifier)            # 한 번에 전부 취소
+    p = win.pr.person(pid)
+    assert sorted(p.manual) == [5]
+
+
+def test_follow_uses_moved_box(win, qtbot):
+    win.show_frame(5)
+    win._on_box_created([100.0, 100.0, 80.0, 80.0])
+    pid = win.sel_pid
+    click(win, win.tb_edit, "follow", qtbot)
+    qtbot.keyClick(win.view, Qt.Key_Right)
+    win._on_box_edited(pid, [150.0, 100.0, 80.0, 80.0])               # 대상이 움직여 끌어 맞춤
+    qtbot.keyClick(win.view, Qt.Key_Right)
+    p = win.pr.person(pid)
+    assert p.manual[7] == [150.0, 100.0, 80.0, 80.0]
+    qtbot.keyClick(win.view, Qt.Key_Z, Qt.ControlModifier)            # 마지막 수정 이후만 취소
+    p = win.pr.person(pid)
+    assert 7 not in p.manual and p.manual[6] == [150.0, 100.0, 80.0, 80.0]
+
+
+def test_follow_not_on_jump_and_off(win, qtbot):
+    win.show_frame(5)
+    win._on_box_created([100.0, 100.0, 80.0, 80.0])
+    pid = win.sel_pid
+    qtbot.keyClick(win.view, Qt.Key_F)
+    win.seek(30)                                                      # 타임라인 클릭 이동 = 복사 안 함
+    assert sorted(win.pr.person(pid).manual) == [5]
+    win.show_frame(5)
+    qtbot.keyClick(win.view, Qt.Key_F)                                # 끄기
+    assert win.follow_pid is None
+    qtbot.keyClick(win.view, Qt.Key_Right)
+    assert sorted(win.pr.person(pid).manual) == [5]
+
+
+def test_hold_range(win, qtbot, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    win.show_frame(20)
+    qtbot.keyClick(win.view, Qt.Key_I)
+    win.show_frame(40)
+    qtbot.keyClick(win.view, Qt.Key_O)
+    win.show_frame(30)
+    win._on_box_created([50.0, 60.0, 70.0, 80.0])
+    pid = win.sel_pid
+    qtbot.keyClick(win.view, Qt.Key_H)
+    from app.core.mask import person_boxes
+    p = win.pr.person(pid)
+    assert all(person_boxes(p, f)[0][:4] == [50.0, 60.0, 70.0, 80.0] for f in range(20, 41))
+    assert person_boxes(p, 19) == [] and person_boxes(p, 41) == []
+    qtbot.keyClick(win.view, Qt.Key_Z, Qt.ControlModifier)
+    assert sorted(win.pr.person(pid).manual) == [30]

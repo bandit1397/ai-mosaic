@@ -286,16 +286,47 @@ GitHub 에 올릴 때: `.gitignore` 가 `.venv`, `dist`, `build`, 모델(onnx), 
 
 ---
 
+## 13. v0.3 — 수동 ROI 따라그리기·구간고정 (2026-11-30, 브랜치 `feat/manual-roi`)
+
+설계: `reserch_v0.3.md`. 직접 그린 박스는 그 프레임에만 적용되어(보간은 키 2개 이상일 때만) 넘기면 사라지던 문제를 해결. **박스 결정 규칙(`person_boxes`)·저장 형식·자동 분석은 그대로**, 수동 키를 대신 써 주는 기능만 추가.
+
+### 13.1 바뀐 것 (코드)
+
+| 위치 | 변경 |
+|---|---|
+| `core/mask.py` | `REMOVE`(main_window 에서 이동), `follow_changes(p, rect, f0, f1, n, caps)` → (변경, 끝막이, 멈춤), `hold_changes(p, rect, a, b, n)`, 보조 `_after`(변경 적용한 임시 인물)·`_cap`(새로 덮이게 되는 프레임에 None 끝막이) |
+| `ui/actions.py` | `follow` 🖐 따라그리기 F (토글), `hold` 📌 구간고정 H |
+| `ui/main_window.py` | `FollowCmd`(ManualCmd 상속, `id()/mergeWith` 로 같은 세션 연속 이동을 실행 취소 1회로), `step()` 훅 → `_follow_step`, `_toggle_follow/_stop_follow`(다른 인물 선택·작업 시작·영상 열기 때 해제), `hold_range`(자동 인물이면 경고, 기본 버튼 No), 도구 모음·편집 메뉴·우클릭 메뉴 배치, 상태 표시줄 표시 |
+| `ui/video_view.py` | 따라그리기 중 박스 청록 테두리 + 안내 문구 |
+| `ui/timeline.py` | 연속 수동 키를 띠 하나로 그림 |
+| `core/export.py` | 보고서 `수동_전용_인물_수` |
+
+### 13.2 이번에 겪은 함정
+
+| 함정 | 대처 |
+|---|---|
+| 끝막이 테스트를 설계 문서 예(숨김 프레임을 지나는 경우)로 썼더니 '숨김에서 멈춤' 규칙이 먼저 걸림 | 실제 다리 발생 조건 = 자동 인물 + 멀리 떨어진 수동 키(자동 박스가 끼면 보간이 꺼져 있다가 이어짐) |
+| 실제 영상 확인 스크립트에서 원본 전체(1723프레임 720p)를 메모리로 디코딩 → 10분 넘게 걸림 | 필요한 구간만 디코딩할 것 (`frames[S:E]` 가 아니라 디코딩 중 E 에서 멈추기) |
+| 결과 영상끼리 픽셀 비교하면 ROI 밖도 평균 1~1.7 차이 | x264 비트 배분 차이. 기존 결과 불변 확인은 픽셀이 아니라 `render_boxes` 비교로 |
+| ManualCmd push 후 화면 갱신이 이전 프레임으로 | push 전에 `self.cur = target` 을 먼저 설정 (redo → changed → show_frame 이 현재 프레임을 그림) |
+
+### 13.3 검증
+
+- 테스트 41개 통과. 실제 영상 결과는 `reserch_v0.3.md` 12장.
+
+---
+
 ## 12. 다음 업그레이드 시작 안내 (여기부터 읽기)
 
-### 12.1 현재 상태 (2026-11-28)
+### 12.1 현재 상태 (2026-11-30)
 
 | 항목 | 내용 |
 |---|---|
 | GitHub | https://github.com/bandit1397/ai-mosaic |
 | `main` | v0.1.0 — 처음 완성본. **사용자 지시로 이후 작업은 main 을 건드리지 않고 새 브랜치에서** |
 | `fix/stale-mosaic` | v0.2.0 — 얼굴이 사라진 뒤 남는 모자이크 제거. main 에 합칠지(PR/merge)는 사용자에게 물어볼 것 |
-| 테스트 | `.\scripts\test.ps1` 27개 전부 통과 |
+| `feat/manual-roi` | v0.3.0 — 수동 ROI 따라그리기(F)·구간고정(H) (2026-11-30, 13장). `fix/stale-mosaic` 에서 분기 |
+| 테스트 | `.\scripts\test.ps1` 41개 전부 통과 (v0.3) |
 | 태그·릴리스 | `v0.1.0`(main f1ecee2, 소스만), `v0.2.0`(ce6adbc, **Latest**, exe zip 첨부 `AIMosaicStudio-v0.2.0-win64.zip` 271MB) — https://github.com/bandit1397/ai-mosaic/releases |
 | 실행 파일 | `dist\AIMosaicStudio\AIMosaicStudio.exe` (v0.2.0, selftest OK). `dist` 는 git 에 안 올라감 → 다른 PC 는 `build_exe.ps1` 로 다시 만들거나 폴더 복사 |
 | 실제 검증 영상 | `C:\Users\owner\Desktop\Video_Mosaic_Project\input\input.mp4` (1280×720, 50fps, 1723프레임, 15명) — v0.1 결과 `03_Mosaic\input_mosaic_001.mp4` 에서 문제 발견 |
@@ -326,6 +357,8 @@ GitHub 에 올릴 때: `.gitignore` 가 `.venv`, `dist`, `build`, 모델(onnx), 
 | 보고서 항목 | `core/export.py` 보고서 사전 |
 
 ### 12.4 다음 과제 우선순위 (사용자 확인 전 제안)
+
+0. (v0.3 후보) 추적 개선 — 범위 선택(3초/종료점까지/놓칠 때까지), 놓친 뒤 유지 + '추적 끊김' 표시, 성긴 키 저장, 따라그리기와 결합 (`reserch_v0.3.md` 10장)
 
 1. **낮은 점수 얼굴 누락** (9장 0번): ByteTrack 새 트랙 시작 임계 0.7 → 0.45~0.7 이 같은 자리에 N 프레임 이어지면 트랙 생성. v0.2 의 `check_output --compare` 14건이 이 유형. **노출 0 관점에서 가장 중요.**
 2. 픽셀 모자이크 강도 기본값 재검토 (YuNet 이 강도 70 모자이크를 다시 얼굴로 감지) — 복원 위험 평가 후 기본값 상향 또는 단색 권장.

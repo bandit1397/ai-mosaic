@@ -215,3 +215,115 @@ def test_prune_stale_and_status():
     pr.persons = [p]
     st = status_arrays(pr, 410, fps)[1]
     assert st[350] == STALE and st[315] != STALE and st[5] != STALE
+
+
+# ---------------------------------------------------------------- v0.3: 수동 ROI 따라그리기·구간고정
+def _apply(p, ch):
+    from app.core.mask import REMOVE
+    for f, v in ch.items():
+        if v == REMOVE:
+            p.manual.pop(f, None)
+        else:
+            p.manual[f] = v
+    p.touch()
+
+
+def test_follow_one_frame():
+    from app.core.mask import follow_changes
+    p = Person(id=1, manual={5: [10, 10, 20, 20]})
+    assert person_boxes(p, 6) == []                         # v0.2: 키 1개 = 1프레임만
+    ch, cap, stopped = follow_changes(p, [10, 10, 20, 20], 5, 6, 100)
+    assert ch == {6: [10, 10, 20, 20]} and cap is None and not stopped
+    _apply(p, ch)
+    assert person_boxes(p, 6)[0][:4] == [10, 10, 20, 20]
+
+
+def test_follow_ten_frames_no_gap_with_auto():
+    from app.core.mask import follow_changes
+    det = lambda x: [[x, 0, 20, 20, "det", 0.9]]           # noqa: E731
+    p = Person(id=1, auto={10: det(0), 12: det(50), 15: det(80)})
+    ch, cap, stopped = follow_changes(p, [0, 0, 20, 20], 10, 20, 100)
+    assert 12 not in ch and 15 not in ch                    # 자동 박스는 유지
+    _apply(p, ch)
+    assert all(person_boxes(p, f) for f in range(10, 21))   # 빈틈 없음
+    assert person_boxes(p, 13)[0][0] == 50                  # 지나친 자동 박스를 이어서 따라감
+    assert person_boxes(p, 12)[0][4] == "det"
+
+
+def test_follow_existing_box_untouched():
+    from app.core.mask import follow_changes
+    p = Person(id=1, auto={6: [[1, 1, 5, 5, "det", 0.9]]})
+    ch, _, _ = follow_changes(p, [0, 0, 9, 9], 5, 6, 100)
+    assert ch == {}
+
+
+def test_follow_respects_hidden_but_moves_cap():
+    from app.core.mask import follow_changes
+    p = Person(id=1, manual={5: [0, 0, 9, 9], 6: None})
+    ch, cap, stopped = follow_changes(p, [0, 0, 9, 9], 5, 6, 100)
+    assert ch == {} and stopped
+    ch, cap, stopped = follow_changes(p, [0, 0, 9, 9], 5, 6, 100, caps={6})
+    assert ch == {6: [0, 0, 9, 9]} and not stopped
+
+
+def test_follow_cap_prevents_bridge():
+    from app.core.mask import follow_changes
+    # 자동 감지 0~10, 멀리 500 에 수동 키 → 11 에 키를 쓰면 12~499 가 새로 보간될 수 있음
+    p = Person(id=1, auto={f: [[0, 0, 9, 9, "det", 0.9]] for f in range(11)}, manual={500: [300, 0, 9, 9]})
+    assert person_boxes(p, 200) == []
+    ch, cap, _ = follow_changes(p, [0, 0, 9, 9], 10, 11, 1000, caps=set())
+    assert ch[11] == [0, 0, 9, 9] and cap == 12 and ch[12] is None
+    _apply(p, ch)
+    assert person_boxes(p, 200) == [] and person_boxes(p, 11)
+
+
+def test_follow_backward():
+    from app.core.mask import follow_changes
+    p = Person(id=1, manual={50: [0, 0, 9, 9]})
+    ch, _, _ = follow_changes(p, [0, 0, 9, 9], 50, 40, 100)
+    assert sorted(ch) == list(range(40, 50))
+
+
+def test_hold_manual_person():
+    from app.core.mask import REMOVE, hold_changes
+    p = Person(id=1, manual={150: [5, 5, 5, 5]})
+    ch = hold_changes(p, [1, 2, 30, 40], 200, 100, 1000)
+    assert ch[100] == ch[200] == [1, 2, 30, 40] and ch[150] == REMOVE
+    assert sum(1 for v in ch.values() if v not in (None, REMOVE)) == 2      # 키 2개만
+    _apply(p, ch)
+    assert all(person_boxes(p, f)[0][:4] == [1, 2, 30, 40] for f in range(100, 201))
+    assert person_boxes(p, 99) == [] and person_boxes(p, 201) == []
+
+
+def test_hold_auto_person():
+    from app.core.mask import hold_changes
+    p = Person(id=1, auto={f: [[f, 0, 9, 9, "det", 0.9]] for f in range(0, 300, 7)})
+    ch = hold_changes(p, [1, 2, 30, 40], 100, 200, 1000)
+    _apply(p, ch)
+    assert all(person_boxes(p, f)[0][:4] == [1, 2, 30, 40] for f in range(100, 201))
+    assert person_boxes(p, 98)[0][4] == "det"               # 구간 밖 자동 결과 유지
+
+
+def test_hold_cap_only_where_empty():
+    from app.core.mask import hold_changes
+    p = Person(id=1, manual={0: [0, 0, 9, 9]})
+    ch = hold_changes(p, [1, 2, 30, 40], 100, 200, 1000)
+    assert ch[99] is None and 201 not in ch
+    _apply(p, ch)
+    assert person_boxes(p, 50) == [] and person_boxes(p, 0)
+    q = Person(id=2, manual={0: [0, 0, 9, 9], 99: [0, 0, 9, 9]})   # 원래 덮이던 곳은 그대로
+    ch = hold_changes(q, [1, 2, 30, 40], 100, 200, 1000)
+    assert 99 not in ch
+    _apply(q, ch)
+    assert person_boxes(q, 50)
+
+
+def test_follow_hold_roundtrip(tmp_path):
+    from app.core.mask import hold_changes
+    pr = Project(video_path="x.mp4", folder=str(tmp_path))
+    p = pr.new_person()
+    p.manual = {0: [0, 0, 9, 9]}
+    _apply(p, hold_changes(p, [1, 2, 3, 4], 10, 20, 100))
+    pr.save()
+    q = Project.load(pr.project_file, str(tmp_path))
+    assert q.persons[0].manual == p.manual

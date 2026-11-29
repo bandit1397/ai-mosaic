@@ -38,6 +38,79 @@ def _auto_keys_between(p: Person, a: int, b: int):
     return (k for k in p.auto if a < k < b)
 
 
+# ---------------------------------------------------------------- v0.3: 수동 ROI 를 여러 프레임에
+REMOVE = "__remove__"   # 수동 키 삭제 표시 (변경 사전의 값)
+
+
+def _after(p: Person, ch: dict) -> Person:
+    """변경 사전을 적용한 임시 인물 (원본은 그대로)."""
+    m = dict(p.manual)
+    for f, v in ch.items():
+        if v == REMOVE:
+            m.pop(f, None)
+        else:
+            m[f] = v
+    return Person(id=p.id, auto=p.auto, manual=m)
+
+
+def _cap(p: Person, ch: dict, g: int, n: int):
+    """g 프레임이 변경 때문에 '새로' 덮이게 되면(원치 않는 보간 다리) None 끝막이를 넣는다."""
+    if 0 <= g < n and g not in ch and not person_boxes(p, g) and person_boxes(_after(p, ch), g):
+        ch[g] = None
+        return g
+    return None
+
+
+def follow_changes(p: Person, rect, f0: int, f1: int, n: int, caps=()) -> tuple[dict, int | None, bool]:
+    """따라그리기: f0(박스 rect) → f1 로 이동할 때 쓸 수동 키 {frame: 값}.
+
+    - 박스가 없는 프레임만 직전 박스를 복사(자동·수동·보간 박스가 있으면 그대로 두고 그 박스를 이어서 따라감).
+    - 사용자가 숨김(None)으로 지정한 프레임에서 멈춤. 단 caps(이번 세션이 만든 끝막이)는 덮어씀.
+    - 반환: (변경, 새 끝막이 프레임 | None, 숨김 때문에 멈췄는지)
+    """
+    ch: dict = {}
+    d = 1 if f1 > f0 else -1
+    f1 = max(0, min(n - 1, f1))
+    cur = [float(v) for v in rect[:4]]
+    stopped = False
+    last = None
+    for f in range(f0 + d, f1 + d, d):
+        if f in caps:
+            ch[f] = list(cur)
+            last = f
+            continue
+        if f in p.manual and p.manual[f] is None:
+            stopped = True
+            break
+        bs = person_boxes(p, f)
+        if bs:
+            cur = [float(v) for v in bs[0][:4]]
+            continue
+        ch[f] = list(cur)
+        last = f
+    cap = _cap(p, ch, last + d, n) if last is not None else None
+    return ch, cap, stopped
+
+
+def hold_changes(p: Person, rect, a: int, b: int, n: int) -> dict:
+    """구간 고정: a~b 전체에 같은 박스. 수동 전용 인물은 양 끝 키 2개(+구간 안 기존 키 삭제),
+    자동 인물은 구간 모든 프레임에 키(자동 박스가 끼면 보간이 꺼지므로). 필요하면 바깥 끝막이."""
+    a, b = sorted((max(0, min(n - 1, a)), max(0, min(n - 1, b))))
+    r = [float(v) for v in rect[:4]]
+    ch: dict = {}
+    if p.auto:
+        for f in range(a, b + 1):
+            ch[f] = list(r)
+    else:
+        for k in p.manual_keys():
+            if a < k < b:
+                ch[k] = REMOVE
+        ch[a], ch[b] = list(r), list(r)
+    _cap(p, ch, a - 1, n)
+    _cap(p, ch, b + 1, n)
+    return ch
+
+
 def render_boxes(pr: Project, f: int) -> list[list]:
     """모자이크할 박스 (선택 인물 + 교차 시 보수적 처리)."""
     sel, other = [], []

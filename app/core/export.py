@@ -235,6 +235,7 @@ def export_mosaic(pr: Project, info: VideoInfo, progress=lambda p, m: None, canc
         "모자이크_대상_인물": [p.name() for p in pr.persons if p.selected],
         "제외_인물": [p.name() for p in pr.persons if not p.selected],
         "수동_키프레임_수": sum(len(p.manual) for p in pr.persons),
+        "수동_전용_인물_수": sum(1 for p in pr.persons if not p.auto and p.manual),
         "추정박스_정리": {p.name(): p.pruned for p in pr.persons if p.pruned},
         "근거약한_인물": [p.name() for p in pr.persons if p.weak],
         "미확인_누락검사_경고": len(pr.issues),
