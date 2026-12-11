@@ -286,6 +286,37 @@ GitHub 에 올릴 때: `.gitignore` 가 `.venv`, `dist`, `build`, 모델(onnx), 
 
 ---
 
+## 14. v0.4 — 주황·보라 추정 구간 모자이크 해제 (2026-12-11, 브랜치 `feat/clear-segments`)
+
+설계: `reserch_v0.4.md`. main(6c1e1ef = v0.3.0 + 설명서 4.1~4.7)에서 분기. 타임라인의 주황(가림·추적 확인)·보라(얼굴 없는 추정) 구간을 자동으로 찾아, **구간 앞·뒤 여유 프레임(기본 5, 행마다 조정)은 남기고** 가운데만 모자이크 해제. 저장 형식·자동 분석은 그대로 (해제 = 수동 `None`).
+
+### 14.1 바뀐 것 (코드)
+
+| 위치 | 변경 |
+|---|---|
+| `core/mask.py` | `est_frames(p, n, fps)` (지울 수 있는 추정 프레임 → 주황/보라), `est_segments(pr, n, fps, pids, kinds, rng)`, `clear_frames(p, a, b, head, tail, ...)`, `seg_kind_name` |
+| `ui/segments.py` (새 파일) | `ClearSegmentsDialog` 비모달 목록 창, `load_margin/save_margin` (설정 파일 `seg_margin`) |
+| `ui/actions.py` | `clear_seg` 🔓 구간해제 U, `seg_dialog` 📋 구간해제목록 Ctrl+U |
+| `ui/main_window.py` | `clear_segment_here`, `open_seg_dialog`, `clear_segment_frames`(beginMacro → 인물별 ManualCmd → 실행 취소 1회), 메뉴·편집 도구 모음·우클릭 메뉴, 인물 선택 바뀌면 목록 갱신, 영상 열 때 창 닫기 |
+
+### 14.2 이번에 겪은 함정
+
+| 함정 | 대처 |
+|---|---|
+| 표를 채우는 동안 `blockSignals(True)` 했는데, 행마다 부르는 함수 안에서 `blockSignals(False)` 로 풀려 itemChanged 가 빈 행을 읽음 | 안쪽에서는 `old = blockSignals(True)` … `blockSignals(old)` 로 이전 상태 복원 |
+| QDialog 정리를 `closeEvent` 에 두면 Esc(reject)로 닫을 때 안 불림 | `done()` 을 재정의 (닫기·X·Esc 모두 거침) |
+| 비모달 창이 활성일 때 테스트에서 `Ctrl+Z` 키 입력이 메인 창 단축키로 안 감 (WindowShortcut) | 테스트는 도구 모음 버튼 클릭으로 |
+| 실제 영상에서 구간 88개 중 41개가 3프레임 시간 여유 조각 → 목록이 지저분 | "기본 여유보다 짧은 구간 숨기기"(기본 켬) |
+| 오프스크린 확인 스크립트에서 `py -3 -` 가 대화형 REPL 로 멈춤 / `python -I` 는 PYTHONIOENCODING 무시해 cp949 출력 오류 | `.venv\Scripts\python.exe` 를 직접, 한글 출력은 `ascii()` |
+
+### 14.3 검증
+
+- 테스트 47개 통과 (`test_segments.py` 4개 + GUI 2개 추가).
+- exe 재빌드 + `--selftest tests\data\gui_test.mp4` → OK (17.9초, DirectML GPU).
+- 실제 영상(기존 project.json, 읽기만): 전체 인물 47개 구간 / 해제 예정 1581프레임 — `reserch_v0.4.md` 5장.
+
+---
+
 ## 13. v0.3 — 수동 ROI 따라그리기·구간고정 (2026-11-30, 브랜치 `feat/manual-roi`)
 
 설계: `reserch_v0.3.md`. 직접 그린 박스는 그 프레임에만 적용되어(보간은 키 2개 이상일 때만) 넘기면 사라지던 문제를 해결. **박스 결정 규칙(`person_boxes`)·저장 형식·자동 분석은 그대로**, 수동 키를 대신 써 주는 기능만 추가.
@@ -326,9 +357,10 @@ GitHub 에 올릴 때: `.gitignore` 가 `.venv`, `dist`, `build`, 모델(onnx), 
 | `main` | v0.1.0 — 처음 완성본. **사용자 지시로 이후 작업은 main 을 건드리지 않고 새 브랜치에서** |
 | `fix/stale-mosaic` | v0.2.0 — 얼굴이 사라진 뒤 남는 모자이크 제거. main 에 합칠지(PR/merge)는 사용자에게 물어볼 것 |
 | `feat/manual-roi` | v0.3.0 — 수동 ROI 따라그리기(F)·구간고정(H) (2026-11-30, 13장). `fix/stale-mosaic` 에서 분기 |
+| `feat/clear-segments` | v0.4.0 — 주황·보라 추정 구간 모자이크 해제(U / Ctrl+U, 앞·뒤 여유) (2026-12-11, 14장). main(6c1e1ef)에서 분기 |
 | 테스트 | `.\scripts\test.ps1` 41개 전부 통과 (v0.3) |
 | 태그·릴리스 | `v0.1.0`(main f1ecee2, 소스만), `v0.2.0`(ce6adbc, exe zip 첨부), `v0.3.0`(feat/manual-roi 2279176, **Latest**, exe zip 첨부 `AIMosaicStudio-v0.3.0-win64.zip` 271MB, 2026-11-30) — https://github.com/bandit1397/ai-mosaic/releases |
-| 실행 파일 | `dist\AIMosaicStudio\AIMosaicStudio.exe` (v0.2.0, selftest OK). `dist` 는 git 에 안 올라감 → 다른 PC 는 `build_exe.ps1` 로 다시 만들거나 폴더 복사 |
+| 실행 파일 | `dist\AIMosaicStudio\AIMosaicStudio.exe` (v0.4.0, 2026-12-11 selftest OK 17.9초). `dist` 는 git 에 안 올라감 → 다른 PC 는 `build_exe.ps1` 로 다시 만들거나 폴더 복사 |
 | 실제 검증 영상 | `C:\Users\owner\Desktop\Video_Mosaic_Project\input\input.mp4` (1280×720, 50fps, 1723프레임, 15명) — v0.1 결과 `03_Mosaic\input_mosaic_001.mp4` 에서 문제 발견 |
 
 ### 12.2 새 버전 작업 절차 (v0.2 에서 쓴 방식 그대로)

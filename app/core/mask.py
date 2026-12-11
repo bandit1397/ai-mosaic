@@ -225,3 +225,53 @@ def overall(stat: dict[int, np.ndarray], pr: Project, n: int) -> np.ndarray:
         if 0 <= f < n:
             r[f] = STATE_RANK[RED]
     return to_state[r]
+
+
+# ------------------------------------------------------------------ v0.4: 추정 구간 모자이크 해제
+SEG_KIND = {ORANGE: "주황", STALE: "보라"}
+
+
+def est_frames(p: Person, n: int, fps: float = 30.0) -> dict[int, int]:
+    """지울 수 있는 추정 프레임 {frame: ORANGE|STALE}.
+    수동 키가 없고, 그 프레임의 자동 박스가 모두 추정(EST_SRC)인 프레임만 — 감지 박스가 섞인 프레임은 제외."""
+    stale = set(_stale_frames(p, n, int(STALE_SEC * fps)))
+    return {f: (STALE if f in stale else ORANGE) for f, bs in p.auto.items()
+            if 0 <= f < n and bs and f not in p.manual and all(b[4] in EST_SRC for b in bs)}
+
+
+def est_segments(pr: Project, n: int, fps: float = 30.0, pids=None, kinds=(ORANGE, STALE), rng=None) -> list[dict]:
+    """인물별 연속 추정 구간 목록 [{pid, a, b, kinds:set}].
+    kinds 에 든 종류의 프레임만 이어 붙여 한 구간으로 (주황·보라가 붙어 있으면 한 구간 — 여유는 바깥 끝에만).
+    rng=(a, b) 이면 그 범위로 자른다."""
+    lo, hi = (0, n - 1) if rng is None else (max(0, min(rng)), min(n - 1, max(rng)))
+    out = []
+    for p in pr.persons:
+        if pids is not None and p.id not in pids:
+            continue
+        ef = est_frames(p, n, fps)
+        fs = sorted(f for f, k in ef.items() if k in kinds and lo <= f <= hi)
+        i = 0
+        while i < len(fs):
+            j = i
+            while j + 1 < len(fs) and fs[j + 1] == fs[j] + 1:
+                j += 1
+            out.append({"pid": p.id, "a": fs[i], "b": fs[j], "kinds": {ef[f] for f in fs[i:j + 1]}})
+            i = j + 1
+    out.sort(key=lambda s: (s["a"], s["pid"]))
+    return out
+
+
+def seg_kind_name(kinds) -> str:
+    return "+".join(SEG_KIND[k] for k in (ORANGE, STALE) if k in kinds)
+
+
+def clear_frames(p: Person, a: int, b: int, head: int, tail: int, n: int, fps: float = 30.0,
+                 kinds=(ORANGE, STALE), ef: dict | None = None) -> list[int]:
+    """구간 a~b 에서 앞 head·뒤 tail 프레임은 남기고, 그 사이의 지울 수 있는 추정 프레임 목록.
+    실행 시점의 데이터로 다시 확인하므로 목록이 오래되어도 감지·수동 프레임은 건드리지 않는다."""
+    s, e = a + max(0, head), b - max(0, tail)
+    if s > e:
+        return []
+    if ef is None:
+        ef = est_frames(p, n, fps)
+    return [f for f in range(s, e + 1) if ef.get(f) in kinds]

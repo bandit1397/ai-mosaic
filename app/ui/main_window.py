@@ -18,8 +18,8 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QDockWidget, QFil
 from .. import __version__
 from ..core import analysis as A
 from ..core.export import export_mosaic, trim, verify
-from ..core.mask import (REMOVE, apply_mosaic, follow_changes, hold_changes, overall, person_boxes, render_boxes,
-                         status_arrays)
+from ..core.mask import (REMOVE, apply_mosaic, clear_frames, est_frames, follow_changes, hold_changes, overall,
+                         person_boxes, render_boxes, status_arrays)
 from ..core.media import VIDEO_EXTS, VideoReader, probe
 from ..core.project import (EST_SRC, ORANGE, RED, SRC_NAME, STALE, Project, clear_temp, project_folder_for,
                             sha256_file)
@@ -27,6 +27,7 @@ from ..core.track import FlowBoxTracker, to_gray
 from .actions import ActionRegistry, load_settings, save_settings
 from .dialogs import SettingsDialog, ShortcutEditor, ShortcutHelp
 from .person_panel import PersonPanel
+from .segments import ClearSegmentsDialog, load_margin
 from .timeline import Timeline
 from .video_view import VideoView
 from .workers import Worker
@@ -130,6 +131,8 @@ class MainWindow(QMainWindow):
         self.follow_pid = None        # v0.3 따라그리기 중인 인물
         self.follow_caps: set = set() # 이번 따라그리기 세션이 만든 끝막이(None) 프레임
         self.follow_session = 0
+        self.seg_dlg: ClearSegmentsDialog | None = None   # v0.4 추정 구간 해제 창
+        self.seg_margin = load_margin()                    # v0.4 구간 앞·뒤 여유(프레임)
         self.dirty = False
         self.worker: Worker | None = None
         self.overall_arr = None
@@ -163,8 +166,8 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction("종료", self.close)
         m = mb.addMenu("편집(&E)")
-        for aid in ("undo", "redo", None, "tool_select", "tool_add", "delete", "delete_range", "clear_est", "track", "follow", "hold", "key",
-                    "unkey", None, "merge", "split", None, "mark_in", "mark_out", "clear_marks", "check"):
+        for aid in ("undo", "redo", None, "tool_select", "tool_add", "delete", "delete_range", "clear_est", "clear_seg", "seg_dialog", "track", "follow",
+                    "hold", "key", "unkey", None, "merge", "split", None, "mark_in", "mark_out", "clear_marks", "check"):
             m.addSeparator() if aid is None else m.addAction(r[aid])
         m = mb.addMenu("보기(&V)")
         for aid in ("preview", "boxes", "zoom_in", "zoom_out", "zoom_fit", "tl_zoom_in", "tl_zoom_out"):
@@ -206,7 +209,8 @@ class MainWindow(QMainWindow):
         self.tb_edit.setIconSize(QSize(20, 20))
         self.tb_edit.setOrientation(Qt.Vertical)
         for aid in ("tool_select", "tool_add", None, "shape_rect", "shape_ellipse", None, "delete", "delete_range",
-                    "clear_est", "track", "follow", "hold", "key", "unkey", None, "merge", "split", None, "preview", "boxes", None,
+                    "clear_est", "clear_seg", "seg_dialog", "track", "follow", "hold", "key", "unkey", None, "merge", "split", None,
+                    "preview", "boxes", None,
                     "zoom_in", "zoom_out", "zoom_fit"):
             self.tb_edit.addSeparator() if aid is None else self.tb_edit.addAction(r[aid])
         self.addToolBar(Qt.LeftToolBarArea, self.tb_edit)
@@ -324,6 +328,7 @@ class MainWindow(QMainWindow):
             "tool_select": lambda: self._set_mode("select"), "tool_add": lambda: self._set_mode("add"),
             "shape_rect": lambda: self._set_shape("rect"), "shape_ellipse": lambda: self._set_shape("ellipse"),
             "delete": self.delete_box, "delete_range": self.delete_range, "clear_est": self.clear_estimates, "track": self.track_from_here,
+            "clear_seg": self.clear_segment_here, "seg_dialog": self.open_seg_dialog,
             "follow": self._toggle_follow, "hold": self.hold_range,
             "key": self.add_key, "unkey": self.remove_key, "merge": self.merge, "split": self.split,
             "preview": lambda: self.show_frame(), "boxes": self._toggle_boxes,
@@ -401,6 +406,8 @@ class MainWindow(QMainWindow):
         r["unkey"].setEnabled(editable and sel and self.cur in self.pr.person(self.sel_pid).manual if sel else False)
         r["delete_range"].setEnabled(editable and sel)
         r["clear_est"].setEnabled(editable and sel)
+        r["clear_seg"].setEnabled(editable and self.pr is not None)
+        r["seg_dialog"].setEnabled(editable and self.pr is not None)
         r["split"].setEnabled(editable and sel)
         r["merge"].setEnabled(editable and len(self.panel.selected_pids()) >= 2)
         r["undo"].setEnabled(editable and self.undo.canUndo())
@@ -454,6 +461,8 @@ class MainWindow(QMainWindow):
         except Exception as e:  # noqa: BLE001
             QMessageBox.critical(self, "열 수 없음", f"동영상을 열 수 없습니다.\n{e}")
             return
+        if self.seg_dlg is not None:
+            self.seg_dlg.close()
         d = load_settings()
         d["last_dir"] = os.path.dirname(path)
         save_settings(d)
@@ -733,6 +742,8 @@ class MainWindow(QMainWindow):
         self.panel.select_pid(pid)
         self.timeline.sel_pid = pid
         self.timeline.update()
+        if self.seg_dlg is not None and self.seg_dlg.target.currentData() == "sel":
+            self.seg_dlg.refresh()
         self.show_frame()
 
     def _select_person(self, pid):
@@ -742,6 +753,8 @@ class MainWindow(QMainWindow):
         self.panel.select_pid(pid)
         self.timeline.sel_pid = pid
         self.timeline.update()
+        if self.seg_dlg is not None and self.seg_dlg.target.currentData() == "sel":
+            self.seg_dlg.refresh()
         p = self.pr.person(pid) if (self.pr and pid is not None) else None
         if p and not person_boxes(p, self.cur):
             lo, _ = p.span()
@@ -819,6 +832,62 @@ class MainWindow(QMainWindow):
         if ch:
             self.undo.push(ManualCmd(self, p.id, ch, f"추정 박스 지우기 {a}~{b}"))
         self.statusBar().showMessage(f"{p.name()}: 추정 박스 {len(ch)}프레임 삭제 (감지 박스는 유지)", 5000)
+
+    # ---------------------------------------------------------------- v0.4 추정 구간 해제
+    def clear_segment_frames(self, by_pid: dict, text: str):
+        """{pid: 프레임들} 을 수동 '없음'으로 — 여러 인물이어도 실행 취소 한 번."""
+        items = [(pid, sorted(fs)) for pid, fs in by_pid.items() if fs and self.pr.person(pid)]
+        if not items:
+            return
+        self.undo.beginMacro(text)
+        for pid, fs in items:
+            p = self.pr.person(pid)
+            self.undo.push(ManualCmd(self, pid, {f: (self._old(p, f), None) for f in fs}, text))
+        self.undo.endMacro()
+
+    def clear_segment_here(self):
+        """U: 현재 프레임이 든 주황/보라 추정 구간을 앞·뒤 여유만 남기고 해제."""
+        if not self.pr:
+            return
+        p = self.pr.person(self.sel_pid) if self.sel_pid is not None else None
+        if p is None:     # 선택이 없으면 현재 프레임에 추정 박스가 있는 인물이 하나일 때 그 인물
+            cand = [q for q in self.pr.persons if q.selected and self.cur in est_frames(q, self.n, self.info.fps)]
+            if len(cand) != 1:
+                self.statusBar().showMessage("먼저 인물을 선택하세요 (타임라인 이름 또는 영상 박스 클릭).", 5000)
+                return
+            p = cand[0]
+        ef = est_frames(p, self.n, self.info.fps)
+        if self.cur not in ef:
+            self.statusBar().showMessage(f"{p.name()}: 현재 프레임은 해제할 수 있는 주황/보라 추정 구간이 아닙니다 "
+                                         "(감지·수동 프레임은 제외).", 5000)
+            return
+        a = b = self.cur
+        while a - 1 in ef:
+            a -= 1
+        while b + 1 in ef:
+            b += 1
+        head, tail = self.seg_margin
+        fs = clear_frames(p, a, b, head, tail, self.n, self.info.fps, ef=ef)
+        if not fs:
+            self.statusBar().showMessage(f"{p.name()}: 구간 {a}~{b}({b - a + 1}프레임)가 여유(앞 {head}·뒤 {tail})보다 "
+                                         "짧아 해제하지 않았습니다.", 6000)
+            return
+        self.clear_segment_frames({p.id: fs}, f"구간 해제 {fs[0]}~{fs[-1]}")
+        self.statusBar().showMessage(f"{p.name()}: 구간 {a}~{b} 중 {fs[0]}~{fs[-1]} ({len(fs)}프레임) 모자이크 해제 "
+                                     f"(앞 {head}·뒤 {tail}프레임 유지, Ctrl+Z 로 되돌림)", 8000)
+
+    def open_seg_dialog(self):
+        if not self.pr:
+            return
+        if self.seg_dlg is None:
+            self.seg_dlg = ClearSegmentsDialog(self)
+            if self.sel_pid is None:
+                self.seg_dlg.target.setCurrentIndex(1)
+        else:
+            self.seg_dlg.refresh()
+        self.seg_dlg.show()
+        self.seg_dlg.raise_()
+        self.seg_dlg.activateWindow()
 
     def add_key(self):
         p, r = self._sel_box()
@@ -920,7 +989,7 @@ class MainWindow(QMainWindow):
             p = self.pr.person(pid)
             m.addAction(f"{p.name()}: 모자이크 {'해제' if p.selected else '적용'}", lambda: self.set_mosaic(pid, None))
             m.addSeparator()
-            for aid in ("delete", "delete_range", "clear_est", "key", "unkey", "track", "follow", "hold", "split"):
+            for aid in ("delete", "delete_range", "clear_est", "clear_seg", "key", "unkey", "track", "follow", "hold", "split"):
                 m.addAction(self.reg[aid])
         else:
             m.addAction(self.reg["tool_add"])

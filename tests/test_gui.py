@@ -171,3 +171,66 @@ def test_hold_range(win, qtbot, monkeypatch):
     assert person_boxes(p, 19) == [] and person_boxes(p, 41) == []
     qtbot.keyClick(win.view, Qt.Key_Z, Qt.ControlModifier)
     assert sorted(win.pr.person(pid).manual) == [30]
+
+
+# ---------------------------------------------------------------- v0.4: 추정 구간 해제
+def _est_person(win, x, det_end=10, est_end=50):
+    p = win.pr.new_person()
+    p.auto = {f: [[x, 10, 40, 40, "det" if f < det_end else "flow", 0.9]] for f in range(0, est_end)}
+    return p
+
+
+def test_clear_segment_here_keeps_margins(win, qtbot):
+    from app.core.mask import person_boxes
+    p = _est_person(win, 10)                       # 감지 0~9, 추정 10~49
+    win.seg_margin = (5, 5)
+    win._select_person(p.id)
+    win.changed(structure=True)
+    win.seek(30)
+    qtbot.keyClick(win.view, Qt.Key_U)
+    p = win.pr.person(p.id)
+    assert all(person_boxes(p, f) for f in list(range(0, 15)) + list(range(45, 50)))   # 감지 + 앞·뒤 여유 유지
+    assert not any(person_boxes(p, f) for f in range(15, 45))
+    qtbot.keyClick(win.view, Qt.Key_Z, Qt.ControlModifier)
+    assert all(person_boxes(win.pr.person(p.id), f) for f in range(50))
+    win.seek(5)                                    # 감지 프레임에서는 아무것도 안 함
+    click(win, win.tb_edit, "clear_seg", qtbot)
+    assert not win.pr.person(p.id).manual
+
+
+def test_segment_dialog_all_persons_row_margin_single_undo(win, qtbot):
+    from app.core.mask import person_boxes
+    from app.ui.segments import C_HEAD, C_ON, C_TAIL
+    p1 = _est_person(win, 10)
+    p2 = _est_person(win, 200, det_end=5, est_end=40)
+    win.changed(structure=True)
+    qtbot.keyClick(win.view, Qt.Key_U, Qt.ControlModifier)
+    d = win.seg_dlg
+    assert d is not None and d.isVisible()
+    d.target.setCurrentIndex(1)                    # 모자이크 대상 전체
+    d.head.setValue(5)
+    d.tail.setValue(5)
+    d._apply_all_rows()
+    rows = {s["pid"]: r for r, s in enumerate(d.segs)}
+    assert set(rows) == {p1.id, p2.id}
+    d.t.cellWidget(rows[p2.id], C_HEAD).setValue(10)          # 행마다 여유 조정
+    d.t.cellWidget(rows[p2.id], C_TAIL).setValue(0)
+    d.goto_row("s", rows[p2.id])
+    assert win.cur == 15 and win.sel_pid == p2.id
+    d.run()
+    a, b = win.pr.person(p1.id), win.pr.person(p2.id)
+    assert not any(person_boxes(a, f) for f in range(15, 45)) and person_boxes(a, 14) and person_boxes(a, 45)
+    assert not any(person_boxes(b, f) for f in range(15, 40)) and person_boxes(b, 14)
+    assert not d.segs or all(s["b"] - s["a"] < 11 for s in d.segs)  # 남은 것은 여유 조각뿐
+    click(win, win.tb_top, "undo", qtbot)                     # 두 인물 모두 한 번에 되돌림 (창이 떠 있어 버튼으로)
+    assert all(person_boxes(win.pr.person(p1.id), f) for f in range(50))
+    assert all(person_boxes(win.pr.person(p2.id), f) for f in range(40))
+    # 체크 해제한 행은 건드리지 않음
+    d.refresh()
+    rows = {s["pid"]: r for r, s in enumerate(d.segs)}
+    d.t.item(rows[p1.id], C_ON).setCheckState(Qt.Unchecked)
+    d.run()
+    assert all(person_boxes(win.pr.person(p1.id), f) for f in range(50))
+    assert not person_boxes(win.pr.person(p2.id), 20)
+    d.close()
+    assert win.seg_dlg is None
