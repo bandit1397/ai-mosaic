@@ -1,6 +1,9 @@
 """최종 박스 결정(수동 > 자동, 키프레임 보간), 모자이크 렌더링, 타임라인 상태 계산."""
 from __future__ import annotations
 
+import secrets
+from collections import OrderedDict
+
 import cv2
 import numpy as np
 
@@ -111,17 +114,22 @@ def hold_changes(p: Person, rect, a: int, b: int, n: int) -> dict:
     return ch
 
 
-def render_boxes(pr: Project, f: int) -> list[list]:
-    """모자이크할 박스 (선택 인물 + 교차 시 보수적 처리)."""
+def render_targets(pr: Project, f: int) -> list[tuple]:
+    """모자이크할 (인물 id, 박스 번호, 박스) 목록 (선택 인물 + 교차 시 보수적 처리)."""
     sel, other = [], []
     for p in pr.persons:
-        bs = person_boxes(p, f)
-        (sel if p.selected else other).extend(bs)
+        for i, b in enumerate(person_boxes(p, f)):
+            (sel if p.selected else other).append((p.id, i, b))
     if pr.settings.cross_safe and sel and other:
         for o in other:
-            if any(iou(o, s) > 0.15 for s in sel):
+            if any(iou(o[2], s[2]) > 0.15 for s in sel):
                 sel.append(o)
     return sel
+
+
+def render_boxes(pr: Project, f: int) -> list[list]:
+    """모자이크할 박스 (선택 인물 + 교차 시 보수적 처리)."""
+    return [b for _, _, b in render_targets(pr, f)]
 
 
 def padded(b, pad_pct: float):
@@ -130,15 +138,148 @@ def padded(b, pad_pct: float):
     return x - px, y - py, w + 2 * px, h + 2 * py
 
 
+# ------------------------------------------------------------------ v0.5: 복원 방지 모자이크
+SECURE_MIN_PAD = 25        # 복원 방지 방식의 최소 여백(%)
+SECURE_STEP = 16           # 색 단계: 채널당 256/16 = 16단계
+SECURE_NOISE = 12.0        # 고정 무작위 무늬 세기(표준편차, 화소값)
+SECURE_MAXN = 8            # 무늬 배열 크기(칸 수 상한)
+
+
+def eff_padding(st: Style) -> float:
+    """실제로 쓰는 여백 — 복원 방지 방식은 최소 25%."""
+    return max(st.padding, SECURE_MIN_PAD) if st.method == "secure" else st.padding
+
+
+def secure_blocks(strength: int) -> int:
+    """박스 긴 변을 나누는 칸 수: 강도 0 → 6칸, 100 → 4칸 (슬라이더와 무관하게 6칸 이하)."""
+    return int(round(6 - 2 * max(0, min(100, strength)) / 100))
+
+
+def _grid(w: int, h: int, n: int) -> tuple[int, int]:
+    if w >= h:
+        return n, max(2, int(round(n * h / max(1, w))))
+    return max(2, int(round(n * w / max(1, h)))), n
+
+
+def box_rect(b, st: Style, W: int, H: int):
+    """여백을 붙이고 화면 안으로 자른 정수 사각형 (x0, y0, x1, y1) — 너무 작으면 None."""
+    x, y, w, h = padded(b, eff_padding(st))
+    x0, y0 = int(max(0, np.floor(x))), int(max(0, np.floor(y)))
+    x1, y1 = int(min(W, np.ceil(x + w))), int(min(H, np.ceil(y + h)))
+    if x1 - x0 < 2 or y1 - y0 < 2:
+        return None
+    return x0, y0, x1, y1
+
+
+def secure_colors(img: np.ndarray, rect, n: int, noise: np.ndarray | None = None) -> np.ndarray:
+    """칸 색 (ny, nx, 3): 아주 성긴 평균 → 고정 무늬 더하기 → 16단계로 양자화.
+    한 칸 안의 세부·미세한 밝기 차이는 남지 않는다."""
+    x0, y0, x1, y1 = rect
+    nx, ny = _grid(x1 - x0, y1 - y0, n)
+    small = cv2.resize(img[y0:y1, x0:x1], (nx, ny), interpolation=cv2.INTER_AREA).astype(np.float32)
+    if noise is not None:
+        small += noise[:ny, :nx]
+    q = np.clip(small, 0, 255).astype(np.int32) // SECURE_STEP * SECURE_STEP + SECURE_STEP // 2
+    return np.clip(q, 0, 255).astype(np.uint8)
+
+
+def _paint(out: np.ndarray, rect, eff_small: np.ndarray, shape: str):
+    x0, y0, x1, y1 = rect
+    roi = out[y0:y1, x0:x1]
+    eff = cv2.resize(eff_small, (roi.shape[1], roi.shape[0]), interpolation=cv2.INTER_NEAREST)
+    if shape == "ellipse":
+        m = np.zeros(roi.shape[:2], np.uint8)
+        cv2.ellipse(m, ((x1 - x0) // 2, (y1 - y0) // 2), ((x1 - x0) // 2, (y1 - y0) // 2), 0, 0, 360, 255, -1)
+        roi[m > 0] = eff[m > 0]
+    else:
+        roi[:] = eff
+
+
+class SecureMosaic:
+    """복원 방지 모자이크 + 시간 고정 (v0.5).
+
+    - 칸 색은 인물마다 hold_sec 초 구간 동안 고정: 구간 안에서 그 인물이 처음 나온 프레임(기준 프레임)의 색.
+      프레임을 아무리 모아도 구간당 한 장 분량의 성긴 색만 남아, 여러 프레임 합성으로 세부를 끌어낼 수 없음.
+    - 고정 무작위 무늬(인물별)의 씨앗은 만들 때마다 새로 정하고 어디에도 저장하지 않음.
+    - get_frame(g): 기준 프레임이 현재 프레임이 아닐 때 그 프레임을 읽는 함수 (미리보기·중간부터 내보내기).
+    """
+
+    def __init__(self, pr: Project, fps: float, get_frame, seed: int | None = None, cache_size: int = 4000):
+        self.pr, self.fps, self.get_frame = pr, fps, get_frame
+        self.seed = secrets.randbits(63) if seed is None else seed
+        self._noise: dict[int, np.ndarray] = {}
+        self._cache: OrderedDict = OrderedDict()
+        self.cache_size = cache_size
+
+    def noise(self, pid: int) -> np.ndarray:
+        if pid not in self._noise:
+            r = np.random.default_rng([self.seed, pid & 0xFFFFFFFF])
+            z = np.clip(r.normal(0, SECURE_NOISE, (SECURE_MAXN, SECURE_MAXN, 1)), -2 * SECURE_NOISE, 2 * SECURE_NOISE)
+            self._noise[pid] = np.repeat(z, 3, axis=2).astype(np.float32)   # 밝기에만 (색 얼룩 없이 자연스럽게)
+        return self._noise[pid]
+
+    def hold_frames(self) -> int:
+        hs = getattr(self.pr.style, "hold_sec", 2.0) or 0
+        return max(1, int(round(hs * self.fps)))
+
+    def _anchor(self, pid: int, idx: int, f: int, b, hold: int):
+        p = self.pr.person(pid)
+        if p is not None:
+            for g in range((f // hold) * hold, f):
+                bs = person_boxes(p, g)
+                if bs:
+                    return g, bs[idx] if idx < len(bs) else bs[0]
+        return f, b
+
+    def render(self, img: np.ndarray, f: int, inplace: bool = False) -> np.ndarray:
+        st = self.pr.style
+        out = img if inplace else img.copy()
+        H, W = img.shape[:2]
+        n = secure_blocks(st.strength)
+        hold = self.hold_frames()
+        jobs = []
+        for pid, idx, b in render_targets(self.pr, f):
+            rect = box_rect(b, st, W, H)
+            if rect is None:
+                continue
+            g, ab = self._anchor(pid, idx, f, b, hold)
+            arect = box_rect(ab, st, W, H) or rect
+            key = (pid, idx, f // hold, g, arect, n)
+            colors = self._cache.get(key)
+            if colors is None:
+                src = img if g == f else self.get_frame(g)     # 칠하기 전 원래 화면에서 계산
+                colors = secure_colors(src, arect, n, self.noise(pid))
+                self._cache[key] = colors
+                if len(self._cache) > self.cache_size:
+                    self._cache.popitem(last=False)
+            else:
+                self._cache.move_to_end(key)
+            jobs.append((rect, colors))
+        for rect, colors in jobs:
+            _paint(out, rect, colors, st.shape)
+        return out
+
+
+def render_frame(pr: Project, img: np.ndarray, f: int, secure: SecureMosaic | None = None,
+                 inplace: bool = False) -> np.ndarray:
+    """프레임 f 에 모자이크 적용 — 복원 방지 방식은 시간 고정(secure) 사용."""
+    if pr.style.method == "secure" and secure is not None:
+        return secure.render(img, f, inplace)
+    return apply_mosaic(img, render_boxes(pr, f), pr.style, inplace)
+
+
 def apply_mosaic(img: np.ndarray, boxes: list, st: Style, inplace: bool = False) -> np.ndarray:
     out = img if inplace else img.copy()
     H, W = out.shape[:2]
     for b in boxes:
-        x, y, w, h = padded(b, st.padding)
-        x0, y0 = int(max(0, np.floor(x))), int(max(0, np.floor(y)))
-        x1, y1 = int(min(W, np.ceil(x + w))), int(min(H, np.ceil(y + h)))
-        if x1 - x0 < 2 or y1 - y0 < 2:
+        rect = box_rect(b, st, W, H)
+        if rect is None:
             continue
+        x0, y0, x1, y1 = rect
+        if st.method == "secure":        # 시간 고정 없이 이 프레임만 (render_frame 이 secure 없이 불릴 때)
+            _paint(out, rect, secure_colors(out, rect, secure_blocks(st.strength)), st.shape)
+            continue
+        x, y, w, h = padded(b, st.padding)
         roi = out[y0:y1, x0:x1]
         size = max(w, h)
         if st.method == "solid":

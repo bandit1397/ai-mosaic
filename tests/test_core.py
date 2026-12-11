@@ -136,6 +136,50 @@ def test_export_and_trim_to_chosen_path(analyzed, tmp_path):
     assert sha256_file(info.path) == h0
 
 
+def _redetect_inside(pr, info, sec_factory, frames):
+    """모자이크 안에서 얼굴 감지기(낮은 임계값)가 다시 얼굴을 찾는 횟수."""
+    from app.core.detect import FaceDetector
+    from app.core.mask import box_rect, render_boxes, render_frame
+    fd = FaceDetector(score=0.35, max_side=1280)
+    rd = VideoReader(info)
+    sec = sec_factory(rd)
+    hits = 0
+    for f in frames:
+        img = rd.get(f).copy()
+        rects = [box_rect(b, pr.style, info.width, info.height) for b in render_boxes(pr, f)]
+        out = render_frame(pr, img, f, sec)
+        for row in fd.detect(out):
+            cx, cy = row[0] + row[2] / 2, row[1] + row[3] / 2
+            hits += any(r and r[0] <= cx <= r[2] and r[1] <= cy <= r[3] for r in rects)
+    rd.close()
+    return hits
+
+
+def test_secure_mosaic_not_redetected_and_export(analyzed, tmp_path):
+    """v0.5 복원 방지: 모자이크 위에서 얼굴이 다시 감지되지 않음, 내보내기 보고서에 씨앗 없음."""
+    import json
+    from app.core.mask import SecureMosaic
+    info, pr, meta, m = analyzed
+    old = pr.style
+    try:
+        frames = range(0, info.frame_count, 3)
+        pr.style = Style(method="pixel", strength=70)
+        pixel_hits = _redetect_inside(pr, info, lambda rd: None, frames)
+        pr.style = Style(method="secure", strength=70, padding=10, hold_sec=2.0)
+        sec_hits = _redetect_inside(pr, info, lambda rd: SecureMosaic(pr, info.fps, rd.get), frames)
+        print("re-detect pixel70", pixel_hits, "secure", sec_hits)
+        assert sec_hits == 0
+        h0 = sha256_file(info.path)
+        out = export_mosaic(pr, info, out_path=str(tmp_path / "sec.mp4"))
+        assert probe(out).frame_count == info.frame_count and sha256_file(info.path) == h0
+        rep = json.load(open(str(tmp_path / "sec_report.json"), encoding="utf-8"))
+        assert rep["모자이크_방식"] == "secure" and rep["복원방지"]["적용_여백"] == 25
+        assert "seed" not in json.dumps(rep).lower() and "씨앗 저장 안 함" in rep["복원방지"]["고정무늬"]
+        assert verify(pr, info, stride=5) == []
+    finally:
+        pr.style = old
+
+
 def test_verify_finds_no_missed_faces(analyzed):
     info, pr, meta, m = analyzed
     assert verify(pr, info, stride=2) == []

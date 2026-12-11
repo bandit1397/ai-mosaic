@@ -286,6 +286,35 @@ GitHub 에 올릴 때: `.gitignore` 가 `.venv`, `dist`, `build`, 모델(onnx), 
 
 ---
 
+## 16. v0.5 — 복원 방지 모자이크 + 시간 고정 (2026-12-11, 브랜치 `feat/secure-mosaic`)
+
+설계·실측: `reserch_v0.5.md`. main(65d6d40 = v0.4.1)에서 분기. 모자이크 방식에 `secure`(복원 방지) 추가 — 박스 긴 변 4~6칸, 색 16단계, 인물별 고정 무작위 무늬(씨앗 미저장), 시간 고정(기본 2초), 최소 여백 25%. 기본 방식은 픽셀 그대로.
+
+### 16.1 바뀐 것 (코드)
+
+| 위치 | 변경 |
+|---|---|
+| `core/mask.py` | `render_targets`(인물 id 붙은 박스), `SecureMosaic`(시간 고정·캐시·기준 프레임 읽기), `render_frame(pr, img, f, secure)` — 미리보기·내보내기·누락 검사 공통 입구, `secure_colors/secure_blocks/eff_padding/box_rect/_paint`. `apply_mosaic` 는 사각형 계산만 `box_rect` 로 (기존 방식 결과 동일) |
+| `core/export.py` | `secure_for(pr, info)` — 기준 프레임용 VideoReader 를 필요할 때만 열고 닫음. 내보내기·누락 검사가 `render_frame` 사용, 누락 검사 여백도 `eff_padding`. 보고서 `복원방지` |
+| `core/project.py` | `Style.hold_sec`(2.0). 불러올 때 모르는 style 항목은 무시(다음 버전 호환) |
+| `ui/person_panel.py` | 방식 `복원 방지 모자이크`, `시간 고정` 입력, 칸 수·실제 여백 표시, 방식별 설명(블러 경고) |
+| `ui/main_window.py` | `self.secure`(영상 열 때 생성, 미리보기용 — 무늬는 내보낼 때와 다름) |
+
+### 16.2 이번에 겪은 함정
+
+| 함정 | 대처 |
+|---|---|
+| 합성 영상(tests/synth)에서는 픽셀 70 도 모자이크 위 재감지가 0 → 방식 차이를 못 봄 | 실제 영상으로 따로 측정 (`reserch_v0.5.md` 5.2). 합성 테스트는 회귀 확인용 |
+| SFace 유사도 0.30~0.37 이 "같은 사람"처럼 보였음 | 원본 랜드마크로 같은 위치를 정렬하면 누구에게나 0.18 안팎이 나옴 → 가짜 대조(impostor) 평균과 같이 보고, 갤러리 정답률로 판단 |
+| 시간 고정 색을 칠한 뒤의 화면에서 계산하면 겹친 박스끼리 오염 | 모든 박스의 칸 색을 먼저 원래 화면에서 계산한 뒤 칠함 |
+
+### 16.3 검증
+
+- 테스트 56개 통과 (`test_secure.py` 6개 + `test_core` 1개 추가). exe 재빌드 + selftest OK (9.7초 — selftest 는 기본 픽셀 방식이라 복원 방지 경로는 테스트·실측으로 확인).
+- 실제 영상: 모자이크 위 재감지 픽셀 70 = 48, 블러 70 = 50, 복원 방지 70 = 2. 일반 얼굴 인식(SFace) 갤러리 정답률은 모든 방식이 우연 수준(복원 방지 70 = 3%, 우연 8%).
+
+---
+
 ## 15. v0.4.1 — 내보내기·자르기 저장 위치 직접 지정 (2026-12-11, 브랜치 `feat/export-path`)
 
 main(17cc8c5 = v0.4.0)에서 분기. 내보내기(Ctrl+E)·자르기 저장(Ctrl+T) 때 저장 대화상자를 띄워 폴더·이름을 고르게 함 (기본 켬, 설정에서 끔).
@@ -385,9 +414,10 @@ main(17cc8c5 = v0.4.0)에서 분기. 내보내기(Ctrl+E)·자르기 저장(Ctrl
 | `feat/manual-roi` | v0.3.0 — 수동 ROI 따라그리기(F)·구간고정(H) (2026-11-30, 13장). `fix/stale-mosaic` 에서 분기 |
 | `feat/clear-segments` | v0.4.0 — 주황·보라 추정 구간 모자이크 해제(U / Ctrl+U, 앞·뒤 여유) (2026-12-11, 14장). main(6c1e1ef)에서 분기 |
 | `feat/export-path` | v0.4.1 — 내보내기·자르기 저장 위치 직접 지정 (2026-12-11, 15장). main(17cc8c5)에서 분기 |
+| `feat/secure-mosaic` | v0.5.0 — 복원 방지 모자이크 + 시간 고정 (2026-12-11, 16장). main(65d6d40)에서 분기 |
 | 테스트 | `.\scripts\test.ps1` 41개 전부 통과 (v0.3) |
 | 태그·릴리스 | `v0.1.0`(main f1ecee2, 소스만), `v0.2.0`(ce6adbc, exe zip 첨부), `v0.3.0`(feat/manual-roi 2279176, exe zip 첨부, 2026-11-30), `v0.4.0`(feat/clear-segments a512833, exe zip 첨부, 2026-12-11), `v0.4.1`(feat/export-path 7f8cd7a, **Latest**, exe zip 첨부 `AIMosaicStudio-v0.4.1-win64.zip` 271MB, 2026-12-11) — https://github.com/bandit1397/ai-mosaic/releases |
-| 실행 파일 | `dist\AIMosaicStudio\AIMosaicStudio.exe` (v0.4.1, 2026-12-11 selftest OK 10.1초). `dist` 는 git 에 안 올라감 → 다른 PC 는 `build_exe.ps1` 로 다시 만들거나 폴더 복사 |
+| 실행 파일 | `dist\AIMosaicStudio\AIMosaicStudio.exe` (v0.5.0, 2026-12-11 selftest OK 9.7초). `dist` 는 git 에 안 올라감 → 다른 PC 는 `build_exe.ps1` 로 다시 만들거나 폴더 복사 |
 | 실제 검증 영상 | `C:\Users\owner\Desktop\Video_Mosaic_Project\input\input.mp4` (1280×720, 50fps, 1723프레임, 15명) — v0.1 결과 `03_Mosaic\input_mosaic_001.mp4` 에서 문제 발견 |
 
 ### 12.2 새 버전 작업 절차 (v0.2 에서 쓴 방식 그대로)

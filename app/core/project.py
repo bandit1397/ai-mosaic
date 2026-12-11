@@ -30,6 +30,7 @@ class Style:
     padding: int = 25            # %
     shape: str = "rect"          # rect | ellipse
     color: tuple = (0, 0, 0)
+    hold_sec: float = 2.0        # v0.5 복원 방지 모자이크: 칸 색을 고정하는 시간(초)
 
 
 @dataclass
@@ -165,7 +166,7 @@ class Project:
         st = d.get("style", {})
         if "color" in st:
             st["color"] = tuple(st["color"])
-        pr.style = Style(**st)
+        pr.style = Style(**{k: v for k, v in st.items() if k in Style.__dataclass_fields__})   # 다음 버전 항목은 무시
         pr.settings = AnalysisSettings(**{k: v for k, v in d.get("settings", {}).items()
                                           if k in AnalysisSettings.__dataclass_fields__})
         pr.trim_in, pr.trim_out = d.get("trim_in"), d.get("trim_out")

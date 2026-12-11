@@ -5,13 +5,22 @@ import os
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QColorDialog, QComboBox, QFormLayout, QGroupBox, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QColorDialog, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox,
+                               QHBoxLayout,
                                QLabel, QListWidget, QListWidgetItem, QPushButton, QSlider, QToolButton,
                                QVBoxLayout, QWidget)
 
 from .video_view import person_color
 
-METHODS = [("pixel", "픽셀 모자이크"), ("blur", "블러"), ("solid", "단색 가림")]
+METHODS = [("pixel", "픽셀 모자이크"), ("secure", "복원 방지 모자이크"), ("blur", "블러"), ("solid", "단색 가림")]
+METHOD_TIP = {
+    "pixel": "일반 픽셀 모자이크. 칸이 잘면(강도 낮음) AI 로 같은 사람인지 맞춰 볼 위험이 있습니다.",
+    "secure": "복원 방지: 얼굴을 4~6칸으로 크게 나누고 색을 16단계로 줄이고 무작위 무늬를 섞습니다.\n"
+              "시간 고정: 정한 시간 동안 칸 색을 바꾸지 않아 여러 프레임을 합쳐도 정보가 쌓이지 않습니다.\n"
+              "여백은 최소 25% 가 적용됩니다.",
+    "blur": "블러: 복원 위험이 가장 큰 방식입니다 (역연산으로 일부 되살릴 수 있음). 업무용에는 권장하지 않습니다.",
+    "solid": "단색 가림: 얼굴 정보가 남지 않아 복원할 수 없습니다.",
+}
 
 
 class PersonPanel(QWidget):
@@ -77,6 +86,19 @@ class PersonPanel(QWidget):
         self.padding.valueChanged.connect(self._emit_style)
         hp = QHBoxLayout(); hp.addWidget(self.padding); hp.addWidget(self.padding_lbl)
         f.addRow("여백", hp)
+        self.hold = QDoubleSpinBox()
+        self.hold.setRange(0.5, 30.0)
+        self.hold.setSingleStep(0.5)
+        self.hold.setDecimals(1)
+        self.hold.setSuffix(" 초")
+        self.hold.setValue(2.0)
+        self.hold.setToolTip("복원 방지 모자이크의 칸 색을 이 시간 동안 고정합니다. 길수록 안전(정보가 덜 쌓임)")
+        self.hold.valueChanged.connect(self._emit_style)
+        f.addRow("시간 고정", self.hold)
+        self.method_tip = QLabel("")
+        self.method_tip.setWordWrap(True)
+        self.method_tip.setStyleSheet("color:#555")
+        f.addRow(self.method_tip)
         hb = QHBoxLayout()
         for aid in ("shape_rect", "shape_ellipse"):
             tb = QToolButton()
@@ -134,13 +156,23 @@ class PersonPanel(QWidget):
         self.method.setCurrentIndex(max(0, [k for k, _ in METHODS].index(st.method)))
         self.strength.setValue(st.strength)
         self.padding.setValue(st.padding)
+        self.hold.setValue(float(getattr(st, "hold_sec", 2.0)))
         self._color = tuple(st.color)
         self._upd_labels()
         self._block = False
 
     def _upd_labels(self):
-        self.strength_lbl.setText(f"{self.strength.value()}%")
-        self.padding_lbl.setText(f"{self.padding.value()}%")
+        m = self.method.currentData()
+        if m == "secure":
+            from ..core.mask import SECURE_MIN_PAD, secure_blocks
+            self.strength_lbl.setText(f"{self.strength.value()}% ({secure_blocks(self.strength.value())}칸)")
+            pad = self.padding.value()
+            self.padding_lbl.setText(f"{pad}%" if pad >= SECURE_MIN_PAD else f"{pad}%→{SECURE_MIN_PAD}%")
+        else:
+            self.strength_lbl.setText(f"{self.strength.value()}%")
+            self.padding_lbl.setText(f"{self.padding.value()}%")
+        self.hold.setEnabled(m == "secure")
+        self.method_tip.setText(METHOD_TIP.get(m, ""))
         c = self._color
         self.color_btn.setStyleSheet(f"color: rgb({c[0]},{c[1]},{c[2]})")
 
@@ -149,7 +181,7 @@ class PersonPanel(QWidget):
         if self._block:
             return
         self.style_changed.emit({"method": self.method.currentData(), "strength": self.strength.value(),
-                                 "padding": self.padding.value(), "color": self._color})
+                                 "padding": self.padding.value(), "color": self._color, "hold_sec": self.hold.value()})
 
     def _pick_color(self):
         c = QColorDialog.getColor(QColor(*self._color), self, "단색 가림 색")

@@ -12,8 +12,9 @@ import av
 import numpy as np
 
 from .detect import FaceDetector
-from .mask import apply_mosaic, padded, render_boxes
-from .media import VideoInfo, iter_frames
+from .mask import (SECURE_MIN_PAD, SECURE_STEP, SecureMosaic, eff_padding, padded, render_boxes, render_frame,
+                   secure_blocks)
+from .media import VideoInfo, VideoReader, iter_frames
 from .project import Project, sha256_file, unique_path
 
 ENCODERS = ["libx264", "h264_mf", "mpeg4"]
@@ -251,16 +252,38 @@ def default_trim_path(pr: Project, info: VideoInfo, fast: bool, folder: str | No
     return unique_path(folder or pr.sub("02_Trimmed"), stem, "trimmed", trim_ext(info, fast))
 
 
+def secure_for(pr: Project, info: VideoInfo):
+    """복원 방지 방식이면 SecureMosaic (기준 프레임은 필요할 때만 따로 읽음). 반환: (객체|None, 닫기 함수)."""
+    if pr.style.method != "secure":
+        return None, lambda: None
+    box = {}
+
+    def get(g):
+        if "r" not in box:
+            box["r"] = VideoReader(info)
+        return box["r"].get(g)
+
+    def close():
+        if "r" in box:
+            box["r"].close()
+    return SecureMosaic(pr, info.fps, get), close
+
+
 def export_mosaic(pr: Project, info: VideoInfo, progress=lambda p, m: None, cancelled=lambda: False,
                   start: int = 0, end: int | None = None, codec: str = "libx264", out_path: str | None = None) -> str:
     """모자이크 영상 저장. out_path 를 주면 그 경로(확인된 덮어쓰기 포함), 없으면 03_Mosaic 에 번호 붙여 저장."""
     out = check_out_path(info, out_path, ".mp4") if out_path else default_export_path(pr, info)
     before = pr.sha256 or sha256_file(info.path)
 
-    def render(img, f):
-        return apply_mosaic(img, render_boxes(pr, f), pr.style, inplace=True)
+    sec, closer = secure_for(pr, info)
 
-    r = encode_video(info, out, start, end, render, progress, cancelled, codec)
+    def render(img, f):
+        return render_frame(pr, img, f, sec, inplace=True)
+
+    try:
+        r = encode_video(info, out, start, end, render, progress, cancelled, codec)
+    finally:
+        closer()
     after = sha256_file(info.path)
     rep = {
         "생성일시": _dt.datetime.now().isoformat(timespec="seconds"),
@@ -276,6 +299,10 @@ def export_mosaic(pr: Project, info: VideoInfo, progress=lambda p, m: None, canc
         "미확인_누락검사_경고": len(pr.issues),
         "모자이크_방식": pr.style.method, "강도": pr.style.strength, "여백": pr.style.padding,
     }
+    if pr.style.method == "secure":     # 무늬 씨앗은 기록하지 않음(복원 단서가 되므로)
+        rep["복원방지"] = {"긴변_칸수": secure_blocks(pr.style.strength), "색단계": 256 // SECURE_STEP,
+                       "시간고정_초": pr.style.hold_sec, "적용_여백": eff_padding(pr.style),
+                       "최소_여백": SECURE_MIN_PAD, "고정무늬": "인물별 무작위(씨앗 저장 안 함)"}
     with open(os.path.splitext(out)[0] + "_report.json", "w", encoding="utf-8") as fp:
         json.dump(rep, fp, ensure_ascii=False, indent=2)
     pr.exports.append({"path": out, "time": rep["생성일시"]})
@@ -336,15 +363,28 @@ def verify(pr: Project, info: VideoInfo, stride: int = 1, progress=lambda p, m: 
     end = info.frame_count - 1 if end is None else end
     issues = []
     total = end - start + 1
+    sec, closer = secure_for(pr, info)
+    try:
+        issues = _verify_loop(pr, info, fd, sec, stride, progress, cancelled, start, end, total)
+    finally:
+        closer()
+    progress(1.0, f"누락 검사 완료: 경고 {len(issues)}건")
+    return issues
+
+
+def _verify_loop(pr, info, fd, sec, stride, progress, cancelled, start, end, total) -> list:
+    from .mask import person_boxes
+    from .track import iou
+    issues = []
     for k, (i, img, _) in enumerate(iter_frames(info, start, end)):
         if cancelled():
             raise Cancelled()
         if (i - start) % stride:
             continue
         boxes = render_boxes(pr, i)
-        img = apply_mosaic(img, boxes, pr.style, inplace=True)
+        img = render_frame(pr, img, i, sec, inplace=True)       # 건너뛴 기준 프레임은 secure 가 따로 읽음
         excl = [b for p in pr.persons if not p.selected for b in person_boxes(p, i)]
-        masked = [padded(b, pr.style.padding) for b in boxes]
+        masked = [padded(b, eff_padding(pr.style)) for b in boxes]
         for row in fd.detect(img):
             fb = row[:4]
             if any(_covered(fb, m) > 0.5 for m in masked):
@@ -354,7 +394,6 @@ def verify(pr: Project, info: VideoInfo, stride: int = 1, progress=lambda p, m: 
             issues.append([int(i), float(fb[0]), float(fb[1]), float(fb[2]), float(fb[3])])
         if k % 10 == 0:
             progress((k + 1) / total, f"누락 검사 {k + 1}/{total} 프레임 (경고 {len(issues)})")
-    progress(1.0, f"누락 검사 완료: 경고 {len(issues)}건")
     return issues
 
 

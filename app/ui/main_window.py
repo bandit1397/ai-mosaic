@@ -19,8 +19,8 @@ from .. import __version__
 from ..core import analysis as A
 from ..core.export import (check_out_path, default_export_path, default_trim_path, export_mosaic, trim, trim_ext,
                            verify)
-from ..core.mask import (REMOVE, apply_mosaic, clear_frames, est_frames, follow_changes, hold_changes, overall,
-                         person_boxes, render_boxes, status_arrays)
+from ..core.mask import (REMOVE, SecureMosaic, clear_frames, render_frame, est_frames, follow_changes, hold_changes, overall,
+                         person_boxes, status_arrays)
 from ..core.media import VIDEO_EXTS, VideoReader, probe
 from ..core.project import (EST_SRC, ORANGE, RED, SRC_NAME, STALE, Project, clear_temp, project_folder_for,
                             sha256_file)
@@ -137,6 +137,7 @@ class MainWindow(QMainWindow):
         self.dirty = False
         self.worker: Worker | None = None
         self.overall_arr = None
+        self.secure: SecureMosaic | None = None
         self.opts = load_settings().get("export", {"codec": "libx264", "fast_trim": False})
         self.undo = QUndoStack(self)
         self.reg = ActionRegistry(self)
@@ -493,6 +494,7 @@ class MainWindow(QMainWindow):
             self.reader.close()
         self.pr, self.info = pr, info
         self.reader = VideoReader(info)
+        self.secure = SecureMosaic(pr, info.fps, self.reader.get)   # v0.5 미리보기용 (무늬는 내보낼 때마다 새로)
         self.undo.clear()
         self._stop_follow()
         self.dirty = False
@@ -583,7 +585,7 @@ class MainWindow(QMainWindow):
                 boxes.append({"pid": p.id, "rect": list(b[:4]), "src": b[4], "selected": p.selected, "name": p.name()})
         disp = img
         if self.reg["preview"].isChecked():
-            disp = apply_mosaic(img, render_boxes(self.pr, n), self.pr.style)
+            disp = render_frame(self.pr, img, n, self.secure)
         self.view.sel_pid = self.sel_pid
         self.view.follow_pid = self.follow_pid
         self.view.set_frame(disp, boxes)
