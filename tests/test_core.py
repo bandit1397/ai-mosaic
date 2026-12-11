@@ -113,6 +113,29 @@ def test_export_sync_and_original_untouched(analyzed):
     assert out2 != out and out2.endswith("_002.mp4")
 
 
+def test_export_and_trim_to_chosen_path(analyzed, tmp_path):
+    """v0.4.1: 지정한 위치로 저장 — 확장자 맞춤, 보고서는 영상 옆, 확인된 덮어쓰기, 원본 경로 거부."""
+    info, pr, meta, m = analyzed
+    h0 = sha256_file(info.path)
+    dst = tmp_path / "USB" / "결과 영상"                      # 없는 폴더·공백·한글 이름
+    out = export_mosaic(pr, info, out_path=str(dst))
+    assert out == str(dst) + ".mp4" and os.path.exists(out)
+    assert os.path.exists(str(dst) + "_report.json")
+    assert probe(out).frame_count == info.frame_count
+    assert pr.exports[-1]["path"] == out
+    size0 = os.path.getsize(out)
+    out2 = export_mosaic(pr, info, end=9, out_path=out)      # 덮어쓰기(사용자 확인 후)
+    assert out2 == out and os.path.getsize(out) < size0
+    assert not [f for f in os.listdir(dst.parent) if ".part" in f]
+    with pytest.raises(ValueError):
+        export_mosaic(pr, info, out_path=info.path)
+    with pytest.raises(ValueError):
+        trim(pr, info, 0, 9, out_path=os.path.splitext(info.path)[0].upper() + ".MP4")
+    t = trim(pr, info, 5, 14, out_path=str(tmp_path / "cut.mov"))
+    assert t == str(tmp_path / "cut.mov.mp4") and probe(t).frame_count == 10   # 정밀 자르기는 mp4
+    assert sha256_file(info.path) == h0
+
+
 def test_verify_finds_no_missed_faces(analyzed):
     info, pr, meta, m = analyzed
     assert verify(pr, info, stride=2) == []

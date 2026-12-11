@@ -216,10 +216,45 @@ def _encode(info, out_path, start, end, render, progress, cancelled, codec, crf)
     return {"frames": n_written, "codec": codec}
 
 
-def export_mosaic(pr: Project, info: VideoInfo, progress=lambda p, m: None, cancelled=lambda: False,
-                  start: int = 0, end: int | None = None, codec: str = "libx264") -> str:
+def same_file(a: str, b: str) -> bool:
+    """두 경로가 같은 파일인지 (대소문자·상대경로·바로가기 경로 차이 무시)."""
+    try:
+        if os.path.exists(a) and os.path.exists(b):
+            return os.path.samefile(a, b)
+    except OSError:
+        pass
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def check_out_path(info: VideoInfo, out: str, ext: str) -> str:
+    """v0.4.1: 사용자가 지정한 저장 경로 확인 — 확장자 맞춤, 원본 덮어쓰기 금지, 폴더 생성."""
+    out = os.path.abspath(out)
+    if os.path.splitext(out)[1].lower() != ext.lower():
+        out += ext
+    if same_file(out, info.path) or same_file(os.path.splitext(out)[0] + "_report.json", info.path):
+        raise ValueError("원본 영상과 같은 파일에는 저장할 수 없습니다. 다른 이름이나 폴더를 고르세요.")
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    return out
+
+
+def default_export_path(pr: Project, info: VideoInfo, folder: str | None = None) -> str:
     stem = os.path.splitext(os.path.basename(info.path))[0]
-    out = unique_path(pr.sub("03_Mosaic"), stem, "mosaic", ".mp4")
+    return unique_path(folder or pr.sub("03_Mosaic"), stem, "mosaic", ".mp4")
+
+
+def trim_ext(info: VideoInfo, fast: bool) -> str:
+    return (os.path.splitext(info.path)[1].lower() or ".mp4") if fast else ".mp4"
+
+
+def default_trim_path(pr: Project, info: VideoInfo, fast: bool, folder: str | None = None) -> str:
+    stem = os.path.splitext(os.path.basename(info.path))[0]
+    return unique_path(folder or pr.sub("02_Trimmed"), stem, "trimmed", trim_ext(info, fast))
+
+
+def export_mosaic(pr: Project, info: VideoInfo, progress=lambda p, m: None, cancelled=lambda: False,
+                  start: int = 0, end: int | None = None, codec: str = "libx264", out_path: str | None = None) -> str:
+    """모자이크 영상 저장. out_path 를 주면 그 경로(확인된 덮어쓰기 포함), 없으면 03_Mosaic 에 번호 붙여 저장."""
+    out = check_out_path(info, out_path, ".mp4") if out_path else default_export_path(pr, info)
     before = pr.sha256 or sha256_file(info.path)
 
     def render(img, f):
@@ -258,22 +293,33 @@ def find_ffmpeg() -> str | None:
 
 
 def trim(pr: Project, info: VideoInfo, a: int, b: int, fast: bool = False,
-         progress=lambda p, m: None, cancelled=lambda: False) -> str:
-    """구간 자르기. 정밀(기본): 프레임 단위 재인코딩 / 빠른: 스트림 복사(키프레임 단위)."""
+         progress=lambda p, m: None, cancelled=lambda: False, out_path: str | None = None) -> str:
+    """구간 자르기. 정밀(기본): 프레임 단위 재인코딩 / 빠른: 스트림 복사(키프레임 단위).
+    out_path 를 주면 그 경로, 없으면 02_Trimmed 에 번호 붙여 저장."""
     if a > b:
         a, b = b, a
-    stem = os.path.splitext(os.path.basename(info.path))[0]
-    ext = os.path.splitext(info.path)[1].lower() if fast else ".mp4"
-    out = unique_path(pr.sub("02_Trimmed"), stem, "trimmed", ext or ".mp4")
+    out = (check_out_path(info, out_path, trim_ext(info, fast)) if out_path
+           else default_trim_path(pr, info, fast))
     if fast:
         ff = find_ffmpeg()
         if not ff:
             raise RuntimeError("빠른 자르기에는 FFmpeg 실행 파일이 필요합니다. 정밀 자르기를 사용하세요.")
         t0, t1 = info.time_of(a), info.time_of(b) + 1.0 / info.fps
         cmd = [ff, "-hide_banner", "-loglevel", "error", "-ss", f"{t0:.6f}", "-i", info.path,
-               "-t", f"{t1 - t0:.6f}", "-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero", out]
+               "-t", f"{t1 - t0:.6f}", "-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero", "-y"]
+        # 임시 파일에 쓰고 끝나면 바꿔 넣음 (덮어쓰기 확인을 받은 기존 파일도 실패 시 그대로 남음)
+        tmp = out + ".part" + os.path.splitext(out)[1]
         progress(0.1, "빠른 자르기(스트림 복사) 중")
-        subprocess.run(cmd, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            subprocess.run(cmd + [tmp], check=True, stdin=subprocess.DEVNULL,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            os.replace(tmp, out)
+        finally:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
         progress(1.0, "자르기 완료")
         return out
     encode_video(info, out, a, b, None, progress, cancelled)

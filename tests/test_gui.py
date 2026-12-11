@@ -234,3 +234,40 @@ def test_segment_dialog_all_persons_row_margin_single_undo(win, qtbot):
     assert not person_boxes(win.pr.person(p2.id), 20)
     d.close()
     assert win.seg_dlg is None
+
+
+# ---------------------------------------------------------------- v0.4.1: 저장 위치 지정
+def test_ask_save_path(win, monkeypatch, tmp_path):
+    from app.core.export import default_export_path
+    from app.ui import main_window as mw
+    pr, info = win.pr, win.info
+    default = default_export_path(pr, info)
+    answers, seen = [], []
+
+    def dlg(title, suggested, filt):
+        seen.append(suggested)
+        return answers.pop(0) if answers else ""
+    monkeypatch.setattr(win, "_save_dialog", dlg)
+    ask = lambda: win._ask_save_path("export", "t", default, ".mp4", lambda f: default_export_path(pr, info, f))
+
+    answers[:] = [""]                                          # 취소
+    assert ask() is False and seen[-1] == default
+    other = tmp_path / "out" / "a.mp4"
+    answers[:] = [info.path, str(other)]                       # 원본 경로 → 거부 후 다시 묻기
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a))
+    assert ask() == str(other) and warned
+    assert mw.load_settings()["export_dir"] == str(other.parent)
+    answers[:] = [""]                                          # 다음엔 지난 폴더에서 시작
+    ask()
+    assert os.path.dirname(seen[-1]) == str(other.parent)
+    other.write_bytes(b"x")                                    # 같은 이름 → 덮어쓰기 '아니요'(기본) → 다시 묻기
+    answers[:] = [str(other), str(tmp_path / "out" / "b")]
+    assert ask() == str(tmp_path / "out" / "b.mp4")
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    answers[:] = [str(other)]
+    assert ask() == str(other)
+    answers[:] = [default]                                     # 기본 폴더를 고르면 기억 지움
+    assert ask() == default and "export_dir" not in mw.load_settings()
+    win.opts["ask_path"] = False                               # 묻기 끄기 → 기본 폴더(None)
+    assert ask() is None

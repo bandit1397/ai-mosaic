@@ -286,6 +286,32 @@ GitHub 에 올릴 때: `.gitignore` 가 `.venv`, `dist`, `build`, 모델(onnx), 
 
 ---
 
+## 15. v0.4.1 — 내보내기·자르기 저장 위치 직접 지정 (2026-12-11, 브랜치 `feat/export-path`)
+
+main(17cc8c5 = v0.4.0)에서 분기. 내보내기(Ctrl+E)·자르기 저장(Ctrl+T) 때 저장 대화상자를 띄워 폴더·이름을 고르게 함 (기본 켬, 설정에서 끔).
+
+### 15.1 바뀐 것 (코드)
+
+| 위치 | 변경 |
+|---|---|
+| `core/export.py` | `export_mosaic(..., out_path=None)`, `trim(..., out_path=None)` — None 이면 예전 그대로(기본 폴더 + 번호). `check_out_path`(확장자 맞춤·원본 거부·폴더 생성), `same_file`, `default_export_path/default_trim_path/trim_ext`. 빠른 자르기도 `.part` 임시 파일 → `os.replace` (+ `-y`, stdin=DEVNULL) |
+| `ui/main_window.py` | `_ask_save_path(kind, ...)` → 경로 / None(묻기 꺼짐) / False(취소). 지난 폴더 기억(설정 `export_dir`/`trim_dir`, 기본 폴더 고르면 지움), 원본 경로 경고 후 다시 묻기, 덮어쓰기 확인 기본 '아니요'. `_save_dialog` 는 테스트에서 바꿔 끼우는 지점 (`DontConfirmOverwrite` 로 Qt 기본 확인 대신 직접 확인) |
+| `ui/dialogs.py` | 설정 "내보내기·자르기 저장 때 저장 위치 묻기" (`export.ask_path`, 기본 True) |
+
+### 15.2 이번에 겪은 함정
+
+| 함정 | 대처 |
+|---|---|
+| 빠른 자르기(FFmpeg)를 기존 파일 경로로 실행하면 "Overwrite? [y/N]" 입력 대기로 멈춤 | 덮어쓰기는 UI 에서 확인하고, FFmpeg 는 `.part` 임시 파일에 `-y` + `stdin=DEVNULL` 로 쓴 뒤 교체 |
+| Qt 저장 대화상자의 덮어쓰기 확인은 기본 버튼을 정할 수 없음 | `DontConfirmOverwrite` + 직접 `QMessageBox.question(..., QMessageBox.No)` |
+| 지난 폴더를 무조건 기억하면 다른 영상 작업 때 앞 영상의 `03_Mosaic` 에서 열림 | 기본 폴더를 고르면 기억을 지움 |
+
+### 15.3 검증
+
+- 테스트 49개 통과 (`test_export_and_trim_to_chosen_path`, `test_ask_save_path` 추가). 빠른 자르기 지정 경로·덮어쓰기는 스크립트로 확인(임시 파일 남지 않음). exe 재빌드 + selftest OK (10.1초).
+
+---
+
 ## 14. v0.4 — 주황·보라 추정 구간 모자이크 해제 (2026-12-11, 브랜치 `feat/clear-segments`)
 
 설계: `reserch_v0.4.md`. main(6c1e1ef = v0.3.0 + 설명서 4.1~4.7)에서 분기. 타임라인의 주황(가림·추적 확인)·보라(얼굴 없는 추정) 구간을 자동으로 찾아, **구간 앞·뒤 여유 프레임(기본 5, 행마다 조정)은 남기고** 가운데만 모자이크 해제. 저장 형식·자동 분석은 그대로 (해제 = 수동 `None`).
@@ -358,9 +384,10 @@ GitHub 에 올릴 때: `.gitignore` 가 `.venv`, `dist`, `build`, 모델(onnx), 
 | `fix/stale-mosaic` | v0.2.0 — 얼굴이 사라진 뒤 남는 모자이크 제거. main 에 합칠지(PR/merge)는 사용자에게 물어볼 것 |
 | `feat/manual-roi` | v0.3.0 — 수동 ROI 따라그리기(F)·구간고정(H) (2026-11-30, 13장). `fix/stale-mosaic` 에서 분기 |
 | `feat/clear-segments` | v0.4.0 — 주황·보라 추정 구간 모자이크 해제(U / Ctrl+U, 앞·뒤 여유) (2026-12-11, 14장). main(6c1e1ef)에서 분기 |
+| `feat/export-path` | v0.4.1 — 내보내기·자르기 저장 위치 직접 지정 (2026-12-11, 15장). main(17cc8c5)에서 분기 |
 | 테스트 | `.\scripts\test.ps1` 41개 전부 통과 (v0.3) |
 | 태그·릴리스 | `v0.1.0`(main f1ecee2, 소스만), `v0.2.0`(ce6adbc, exe zip 첨부), `v0.3.0`(feat/manual-roi 2279176, exe zip 첨부, 2026-11-30), `v0.4.0`(feat/clear-segments a512833, **Latest**, exe zip 첨부 `AIMosaicStudio-v0.4.0-win64.zip` 271MB, 2026-12-11) — https://github.com/bandit1397/ai-mosaic/releases |
-| 실행 파일 | `dist\AIMosaicStudio\AIMosaicStudio.exe` (v0.4.0, 2026-12-11 selftest OK 17.9초). `dist` 는 git 에 안 올라감 → 다른 PC 는 `build_exe.ps1` 로 다시 만들거나 폴더 복사 |
+| 실행 파일 | `dist\AIMosaicStudio\AIMosaicStudio.exe` (v0.4.1, 2026-12-11 selftest OK 10.1초). `dist` 는 git 에 안 올라감 → 다른 PC 는 `build_exe.ps1` 로 다시 만들거나 폴더 복사 |
 | 실제 검증 영상 | `C:\Users\owner\Desktop\Video_Mosaic_Project\input\input.mp4` (1280×720, 50fps, 1723프레임, 15명) — v0.1 결과 `03_Mosaic\input_mosaic_001.mp4` 에서 문제 발견 |
 
 ### 12.2 새 버전 작업 절차 (v0.2 에서 쓴 방식 그대로)

@@ -17,7 +17,8 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QDockWidget, QFil
 
 from .. import __version__
 from ..core import analysis as A
-from ..core.export import export_mosaic, trim, verify
+from ..core.export import (check_out_path, default_export_path, default_trim_path, export_mosaic, trim, trim_ext,
+                           verify)
 from ..core.mask import (REMOVE, apply_mosaic, clear_frames, est_frames, follow_changes, hold_changes, overall,
                          person_boxes, render_boxes, status_arrays)
 from ..core.media import VIDEO_EXTS, VideoReader, probe
@@ -1126,10 +1127,14 @@ class MainWindow(QMainWindow):
                                         "그래도 내보낼까요?") != QMessageBox.Yes:
                     return
         pr, info, codec = self.pr, self.info, self.opts.get("codec", "libx264")
+        out = self._ask_save_path("export", "모자이크 영상 저장 위치", default_export_path(pr, info), ".mp4",
+                                  lambda folder: default_export_path(pr, info, folder))
+        if out is False:
+            return
         self.save()
 
         def fn(progress, cancelled):
-            return export_mosaic(pr, info, progress, cancelled, codec=codec)
+            return export_mosaic(pr, info, progress, cancelled, codec=codec, out_path=out)
 
         def done(path):
             self.save()
@@ -1139,15 +1144,61 @@ class MainWindow(QMainWindow):
                 QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(path)))
         self._start(fn, "모자이크 영상 저장", done)
 
+    def _save_dialog(self, title: str, suggested: str, filt: str) -> str:
+        """저장 대화상자 (테스트에서 바꿔 끼울 수 있게 분리). 덮어쓰기 확인은 직접 함(기본 버튼 '아니요')."""
+        path, _ = QFileDialog.getSaveFileName(self, title, suggested, filt,
+                                              options=QFileDialog.DontConfirmOverwrite)
+        return path
+
+    def _ask_save_path(self, kind: str, title: str, default: str, ext: str, suggest_in):
+        """v0.4.1: 저장 위치 묻기. 반환: 경로 / None(묻기 꺼짐 → 기본 폴더) / False(취소).
+        - 처음 제안 = 지난번에 고른 폴더(없으면 기본 폴더)의 번호 붙은 이름
+        - 원본 영상 경로는 거부, 같은 이름 파일은 덮어쓸지 확인(기본 '아니요')"""
+        if not self.opts.get("ask_path", True):
+            return None
+        key = f"{kind}_dir"
+        default_dir = os.path.dirname(default)
+        last = load_settings().get(key)
+        suggested = suggest_in(last) if last and os.path.isdir(last) else default
+        filt = f"동영상 (*{ext});;모든 파일 (*.*)"
+        while True:
+            path = self._save_dialog(title, suggested, filt)
+            if not path:
+                return False
+            try:
+                out = check_out_path(self.info, path, ext)
+            except (ValueError, OSError) as e:
+                QMessageBox.warning(self, title, f"이 위치에는 저장할 수 없습니다.\n{e}")
+                suggested = path
+                continue
+            if os.path.exists(out) and QMessageBox.question(
+                    self, title, f"같은 이름의 파일이 이미 있습니다.\n{out}\n\n덮어쓸까요? (기존 파일은 지워집니다)",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                suggested = out
+                continue
+            break
+        d = load_settings()
+        folder = os.path.dirname(out)
+        if os.path.normcase(folder) == os.path.normcase(os.path.abspath(default_dir)):
+            d.pop(key, None)             # 기본 폴더를 골랐으면 기억 안 함 (영상마다 자기 작업 폴더)
+        else:
+            d[key] = folder
+        save_settings(d)
+        return out
+
     def do_trim(self):
         a, b = self.pr.trim_in, self.pr.trim_out
         if a is None or b is None:
             QMessageBox.information(self, "자르기", "시작점(I)과 종료점(O)을 먼저 지정하세요.")
             return
         pr, info, fast = self.pr, self.info, self.opts.get("fast_trim", False)
+        out = self._ask_save_path("trim", "잘라낸 영상 저장 위치", default_trim_path(pr, info, fast), trim_ext(info, fast),
+                                  lambda folder: default_trim_path(pr, info, fast, folder))
+        if out is False:
+            return
 
         def fn(progress, cancelled):
-            return trim(pr, info, a, b, fast, progress, cancelled)
+            return trim(pr, info, a, b, fast, progress, cancelled, out_path=out)
 
         def done(path):
             r = QMessageBox.question(self, "자르기 완료", f"잘라낸 영상을 저장했습니다 (원본 유지).\n{path}\n\n"
