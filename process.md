@@ -386,7 +386,7 @@ main(17cc8c5 = v0.4.0)에서 분기. 내보내기(Ctrl+E)·자르기 저장(Ctrl
 | `feat/clear-segments` | v0.4.0 — 주황·보라 추정 구간 모자이크 해제(U / Ctrl+U, 앞·뒤 여유) (2026-12-11, 14장). main(6c1e1ef)에서 분기 |
 | `feat/export-path` | v0.4.1 — 내보내기·자르기 저장 위치 직접 지정 (2026-12-11, 15장). main(17cc8c5)에서 분기 |
 | 테스트 | `.\scripts\test.ps1` 41개 전부 통과 (v0.3) |
-| 태그·릴리스 | `v0.1.0`(main f1ecee2, 소스만), `v0.2.0`(ce6adbc, exe zip 첨부), `v0.3.0`(feat/manual-roi 2279176, exe zip 첨부, 2026-11-30), `v0.4.0`(feat/clear-segments a512833, **Latest**, exe zip 첨부 `AIMosaicStudio-v0.4.0-win64.zip` 271MB, 2026-12-11) — https://github.com/bandit1397/ai-mosaic/releases |
+| 태그·릴리스 | `v0.1.0`(main f1ecee2, 소스만), `v0.2.0`(ce6adbc, exe zip 첨부), `v0.3.0`(feat/manual-roi 2279176, exe zip 첨부, 2026-11-30), `v0.4.0`(feat/clear-segments a512833, exe zip 첨부, 2026-12-11), `v0.4.1`(feat/export-path 7f8cd7a, **Latest**, exe zip 첨부 `AIMosaicStudio-v0.4.1-win64.zip` 271MB, 2026-12-11) — https://github.com/bandit1397/ai-mosaic/releases |
 | 실행 파일 | `dist\AIMosaicStudio\AIMosaicStudio.exe` (v0.4.1, 2026-12-11 selftest OK 10.1초). `dist` 는 git 에 안 올라감 → 다른 PC 는 `build_exe.ps1` 로 다시 만들거나 폴더 복사 |
 | 실제 검증 영상 | `C:\Users\owner\Desktop\Video_Mosaic_Project\input\input.mp4` (1280×720, 50fps, 1723프레임, 15명) — v0.1 결과 `03_Mosaic\input_mosaic_001.mp4` 에서 문제 발견 |
 
