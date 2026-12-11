@@ -286,6 +286,17 @@ GitHub 에 올릴 때: `.gitignore` 가 `.venv`, `dist`, `build`, 모델(onnx), 
 
 ---
 
+## 17. v0.5.1 — 기본 방식을 복원 방지 모자이크로 (2026-12-11, 브랜치 `feat/secure-default`)
+
+main(3e6a9ba = v0.5.0)에서 분기. 사용자 요청으로 `Style.method` 기본값 `pixel` → `secure`. 방식 목록 맨 위에 `복원 방지 모자이크 (기본)`.
+
+- **이전에 저장한 project.json 은 저장된 방식 그대로** (style 에 method 가 들어 있으므로). 바꾸려면 방식에서 직접 선택 — 설명서 5.1 에 안내.
+- 합성 영상 테스트(`analyzed` 픽스처)가 이제 기본값 = 복원 방지로 돌아감 → **노출 0·내보내기·누락 검사 테스트가 복원 방지 방식으로 통과**. `--selftest` 도 복원 방지 경로를 거침.
+- 테스트 59개 통과 (`test_default_style_is_secure_and_old_projects_keep_method`, `test_render_partially_outside[secure-*]` 추가).
+- exe 재빌드 + selftest OK (11.2초) — 보고서 `모자이크_방식: secure` 확인.
+
+---
+
 ## 16. v0.5 — 복원 방지 모자이크 + 시간 고정 (2026-12-11, 브랜치 `feat/secure-mosaic`)
 
 설계·실측: `reserch_v0.5.md`. main(65d6d40 = v0.4.1)에서 분기. 모자이크 방식에 `secure`(복원 방지) 추가 — 박스 긴 변 4~6칸, 색 16단계, 인물별 고정 무작위 무늬(씨앗 미저장), 시간 고정(기본 2초), 최소 여백 25%. 기본 방식은 픽셀 그대로.
@@ -415,9 +426,10 @@ main(17cc8c5 = v0.4.0)에서 분기. 내보내기(Ctrl+E)·자르기 저장(Ctrl
 | `feat/clear-segments` | v0.4.0 — 주황·보라 추정 구간 모자이크 해제(U / Ctrl+U, 앞·뒤 여유) (2026-12-11, 14장). main(6c1e1ef)에서 분기 |
 | `feat/export-path` | v0.4.1 — 내보내기·자르기 저장 위치 직접 지정 (2026-12-11, 15장). main(17cc8c5)에서 분기 |
 | `feat/secure-mosaic` | v0.5.0 — 복원 방지 모자이크 + 시간 고정 (2026-12-11, 16장). main(65d6d40)에서 분기 |
+| `feat/secure-default` | v0.5.1 — 기본 방식을 복원 방지 모자이크로 (2026-12-11, 17장). main(3e6a9ba)에서 분기 |
 | 테스트 | `.\scripts\test.ps1` 41개 전부 통과 (v0.3) |
 | 태그·릴리스 | `v0.1.0`(main f1ecee2, 소스만), `v0.2.0`(ce6adbc, exe zip 첨부), `v0.3.0`(feat/manual-roi 2279176, exe zip 첨부, 2026-11-30), `v0.4.0`(feat/clear-segments a512833, exe zip 첨부, 2026-12-11), `v0.4.1`(feat/export-path 7f8cd7a, exe zip 첨부, 2026-12-11), `v0.5.0`(feat/secure-mosaic 9d82509, **Latest**, exe zip 첨부 `AIMosaicStudio-v0.5.0-win64.zip` 271MB, 2026-12-11) — https://github.com/bandit1397/ai-mosaic/releases |
-| 실행 파일 | `dist\AIMosaicStudio\AIMosaicStudio.exe` (v0.5.0, 2026-12-11 selftest OK 9.7초). `dist` 는 git 에 안 올라감 → 다른 PC 는 `build_exe.ps1` 로 다시 만들거나 폴더 복사 |
+| 실행 파일 | `dist\AIMosaicStudio\AIMosaicStudio.exe` (v0.5.1, 2026-12-11 selftest OK 11.2초, 복원 방지 경로). `dist` 는 git 에 안 올라감 → 다른 PC 는 `build_exe.ps1` 로 다시 만들거나 폴더 복사 |
 | 실제 검증 영상 | `C:\Users\owner\Desktop\Video_Mosaic_Project\input\input.mp4` (1280×720, 50fps, 1723프레임, 15명) — v0.1 결과 `03_Mosaic\input_mosaic_001.mp4` 에서 문제 발견 |
 
 ### 12.2 새 버전 작업 절차 (v0.2 에서 쓴 방식 그대로)

@@ -25,7 +25,7 @@ SRC_NAME = {"det": "감지", "trk": "추적", "flow": "역/정방향 추적", "b
 
 @dataclass
 class Style:
-    method: str = "pixel"        # pixel | blur | solid
+    method: str = "secure"       # secure(복원 방지, v0.5.1 부터 기본) | pixel | blur | solid
     strength: int = 70           # 0~100
     padding: int = 25            # %
     shape: str = "rect"          # rect | ellipse

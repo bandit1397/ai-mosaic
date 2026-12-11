@@ -220,12 +220,26 @@ def test_manual_overrides_and_interpolation():
     assert person_boxes(p2, 5)[0][:4] == [9, 9, 9, 9]
 
 
-@pytest.mark.parametrize("method", ["pixel", "blur", "solid"])
+@pytest.mark.parametrize("method", ["secure", "pixel", "blur", "solid"])
 @pytest.mark.parametrize("shape", ["rect", "ellipse"])
 def test_render_partially_outside(method, shape):
     img = np.random.default_rng(0).integers(0, 255, (100, 160, 3), dtype=np.uint8)
     out = apply_mosaic(img, [[-30, -20, 60, 60, "ext"], [140, 80, 50, 50, "det"]], Style(method=method, shape=shape))
     assert out.shape == img.shape and not np.array_equal(out, img)
+
+
+def test_default_style_is_secure_and_old_projects_keep_method(tmp_path):
+    """v0.5.1: 새 프로젝트 기본 = 복원 방지. 이전에 저장한 프로젝트는 저장된 방식 그대로."""
+    import json
+    assert Style().method == "secure" and Project(video_path="x.mp4", folder=str(tmp_path)).style.method == "secure"
+    pr = Project(video_path="x.mp4", folder=str(tmp_path))
+    pr.style = Style(method="pixel", strength=70)
+    pr.save()
+    d = json.load(open(pr.project_file, encoding="utf-8"))
+    d["style"].pop("hold_sec")                       # v0.4 이하 파일 모양
+    json.dump(d, open(pr.project_file, "w", encoding="utf-8"))
+    q = Project.load(pr.project_file, str(tmp_path))
+    assert q.style.method == "pixel" and q.style.hold_sec == 2.0
 
 
 def test_project_roundtrip(tmp_path):

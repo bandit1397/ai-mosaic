@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QColorDialog, QComboBox, QDoub
 
 from .video_view import person_color
 
-METHODS = [("pixel", "픽셀 모자이크"), ("secure", "복원 방지 모자이크"), ("blur", "블러"), ("solid", "단색 가림")]
+METHODS = [("secure", "복원 방지 모자이크 (기본)"), ("pixel", "픽셀 모자이크"), ("blur", "블러"), ("solid", "단색 가림")]
 METHOD_TIP = {
     "pixel": "일반 픽셀 모자이크. 칸이 잘면(강도 낮음) AI 로 같은 사람인지 맞춰 볼 위험이 있습니다.",
     "secure": "복원 방지: 얼굴을 4~6칸으로 크게 나누고 색을 16단계로 줄이고 무작위 무늬를 섞습니다.\n"
